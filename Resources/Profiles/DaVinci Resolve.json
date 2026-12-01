@@ -80,7 +80,7 @@
           "type": "element"
         },
         "button 12": {
-          "name": "Primary \u00b7 Auto Color",
+          "name": "Primary · Auto Color",
           "number": 1,
           "page": [
             0,
@@ -118,7 +118,7 @@
           "type": "element"
         },
         "button 21": {
-          "name": "Node \u00b7 En/Dis Node",
+          "name": "Node · En/Dis Node",
           "number": 7,
           "page": [
             0,
@@ -137,8 +137,26 @@
           "name": "Shift",
           "type": "shift"
         },
+        "button 26": {
+          "name": "Play Still",
+          "number": 7,
+          "page": [
+            1
+          ],
+          "panel": "mf",
+          "type": "element"
+        },
+        "button 28": {
+          "name": "Grab Still",
+          "number": 6,
+          "page": [
+            1
+          ],
+          "panel": "mf",
+          "type": "element"
+        },
         "button 29": {
-          "name": "HSL Q \u00b7 Highlight",
+          "name": "HSL Q · Highlight",
           "number": 1,
           "page": [
             1,
@@ -158,7 +176,7 @@
           "type": "element"
         },
         "button 31": {
-          "name": "Primary \u00b7 Cursor On",
+          "name": "Primary · Cursor On",
           "number": 8,
           "page": [
             0,
@@ -186,7 +204,7 @@
           "type": "element"
         },
         "button 36": {
-          "name": "Node \u00b7 Add Ser.",
+          "name": "Node · Add Ser.",
           "number": 0,
           "page": [
             0,
@@ -196,7 +214,7 @@
           "type": "element"
         },
         "button 37": {
-          "name": "Window \u00b7 Add",
+          "name": "Window · Add",
           "number": 2,
           "page": [
             1,
@@ -211,6 +229,16 @@
           "panel": "mf",
           "type": "element"
         },
+        "button 39": {
+          "name": "Gallery · Prev Still",
+          "number": 0,
+          "page": [
+            1,
+            7
+          ],
+          "panel": "bt",
+          "type": "element"
+        },
         "button 4": {
           "name": "Reset Pivot",
           "number": 4,
@@ -219,6 +247,16 @@
             1
           ],
           "panel": "kb",
+          "type": "element"
+        },
+        "button 40": {
+          "name": "Gallery · Next Still",
+          "number": 1,
+          "page": [
+            1,
+            7
+          ],
+          "panel": "bt",
           "type": "element"
         },
         "button 41": {
@@ -230,6 +268,24 @@
         "button 42": {
           "name": "Next Keyframe",
           "number": 7,
+          "panel": "mf",
+          "type": "element"
+        },
+        "button 43": {
+          "name": "Prev Node",
+          "number": 9,
+          "page": [
+            1
+          ],
+          "panel": "mf",
+          "type": "element"
+        },
+        "button 44": {
+          "name": "Next Node",
+          "number": 10,
+          "page": [
+            1
+          ],
           "panel": "mf",
           "type": "element"
         },
@@ -326,7 +382,7 @@
           "type": "element"
         },
         "knob 0": {
-          "name": "Primary \u00b7 Lum Lift",
+          "name": "Primary · Lum Lift",
           "number": 0,
           "page": [
             0,
@@ -336,7 +392,7 @@
           "type": "element"
         },
         "knob 1": {
-          "name": "Primary \u00b7 Lum Gamma",
+          "name": "Primary · Lum Gamma",
           "number": 1,
           "page": [
             0,
@@ -346,7 +402,7 @@
           "type": "element"
         },
         "knob 10": {
-          "name": "Primary \u00b7 Hue",
+          "name": "Primary · Hue",
           "number": 7,
           "page": [
             0,
@@ -356,7 +412,7 @@
           "type": "element"
         },
         "knob 11": {
-          "name": "Primary \u00b7 Lum Mix",
+          "name": "Primary · Lum Mix",
           "number": 5,
           "page": [
             0,
@@ -366,7 +422,7 @@
           "type": "element"
         },
         "knob 2": {
-          "name": "Primary \u00b7 Lum Gain",
+          "name": "Primary · Lum Gain",
           "number": 2,
           "page": [
             0,
@@ -376,7 +432,7 @@
           "type": "element"
         },
         "knob 3": {
-          "name": "Primary \u00b7 Contrast",
+          "name": "Primary · Contrast",
           "number": 3,
           "page": [
             0,
@@ -386,7 +442,7 @@
           "type": "element"
         },
         "knob 4": {
-          "name": "Primary \u00b7 Pivot",
+          "name": "Primary · Pivot",
           "number": 4,
           "page": [
             0,
@@ -396,7 +452,7 @@
           "type": "element"
         },
         "knob 5": {
-          "name": "Primary Adj \u00b7 Mid Detail",
+          "name": "Primary Adj · Mid Detail",
           "number": 4,
           "page": [
             0,
@@ -406,7 +462,7 @@
           "type": "element"
         },
         "knob 6": {
-          "name": "Primary Adj \u00b7 Color Boost",
+          "name": "Primary Adj · Color Boost",
           "number": 1,
           "page": [
             0,
@@ -416,7 +472,7 @@
           "type": "element"
         },
         "knob 7": {
-          "name": "Primary Adj \u00b7 Shadows",
+          "name": "Primary Adj · Shadows",
           "number": 3,
           "page": [
             0,
@@ -426,7 +482,7 @@
           "type": "element"
         },
         "knob 8": {
-          "name": "Primary Adj \u00b7 Highlights",
+          "name": "Primary Adj · Highlights",
           "number": 0,
           "page": [
             0,
@@ -436,7 +492,7 @@
           "type": "element"
         },
         "knob 9": {
-          "name": "Primary \u00b7 Saturation",
+          "name": "Primary · Saturation",
           "number": 6,
           "page": [
             0,

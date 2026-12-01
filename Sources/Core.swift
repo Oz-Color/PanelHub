@@ -129,10 +129,13 @@ enum Hub {
 /// then the page's own button. A page is [main page index, page button].
 enum ResolveNav {
     static let home = 12, nextMain = 13
+    /// Mf keys 0-11 follow the Mf's menu: Mf 12 selects Menu A (frames, keyframes), Mf 18 Menu B (nodes, stills).
+    /// Found by probing Resolve 2026-12-01. Selecting the menu it's already on does nothing.
+    static let mfMenuA = 12, mfMenuB = 18
 
-    static func press(_ n: Int) -> [Data] {
-        guard let bt = Hub.panelID("bt") else { return [] }
-        return [Hub.frame(Hub.buttonDown, [.u32(bt), .u32(UInt32(n))]), Hub.frame(Hub.buttonUp, [.u32(bt), .u32(UInt32(n))])]
+    static func press(_ n: Int, on panel: String = "bt") -> [Data] {
+        guard let id = Hub.panelID(panel) else { return [] }
+        return [Hub.frame(Hub.buttonDown, [.u32(id), .u32(UInt32(n))]), Hub.frame(Hub.buttonUp, [.u32(id), .u32(UInt32(n))])]
     }
 
     static func frames(to page: [Int]) -> [Data] {
@@ -160,15 +163,20 @@ enum ResolveNav {
         }
         var parts: [(Int, Int)] = []
         for (a, b) in phrases {
-            var best: (Int, Double)?
-            for g in a..<b where chars[g] == " " {
-                let left = col(a, g), right = col(g + 1, b)
-                let boundary = Double(left + 1) * width / 3
-                guard right == left + 1, (Double(g + 1 + b) / 2) - boundary >= 2 else { continue }
-                let score = abs(Double(a + g) / 2 - centre(left)) + abs(Double(g + 1 + b) / 2 - centre(right))
-                if best == nil || score < best!.1 { best = (g, score) }
+            // Cut at one or two word gaps ("En/Dis All En/Dis Node Del Node" spans all three columns).
+            var best: ([(Int, Int)], Double)?
+            func consider(_ cuts: [Int]) {
+                let bounds = [a - 1] + cuts + [b]
+                let ps = (0..<bounds.count - 1).map { (bounds[$0] + 1, bounds[$0 + 1]) }
+                let cs = ps.map { col($0.0, $0.1) }
+                guard zip(cs, cs.dropFirst()).allSatisfy({ $1 == $0 + 1 }),
+                      zip(ps, cs).dropFirst().allSatisfy({ Double($0.0 + $0.1) / 2 - Double($1) * width / 3 >= 2 }) else { return }
+                let score = zip(ps, cs).map { abs(Double($0.0 + $0.1) / 2 - centre($1)) }.reduce(0, +)
+                if best == nil || score < best!.1 { best = (ps, score) }
             }
-            if let (g, _) = best { parts += [(a, g), (g + 1, b)] } else { parts.append((a, b)) }
+            let gaps = (a..<b).filter { chars[$0] == " " }
+            for g in gaps { consider([g]); for h in gaps where h > g { consider([g, h]) } }
+            parts += best?.0 ?? [(a, b)]
         }
         var cols = ["", "", ""]
         for (a, b) in parts {
@@ -457,7 +465,12 @@ struct Mapper {
             if a.type == .element {
                 if a.number == nil, a.page != nil { return pressed ? pageSwitch(for: a) : [] }  // "Open page"
                 guard let p = a.panel.flatMap(Hub.panelID), let n = a.number else { return [] }
-                return (pressed ? pageSwitch(for: a) : []) + [Hub.frame(pressed ? Hub.buttonDown : Hub.buttonUp, [.u32(p), .u32(UInt32(n))])]
+                let before: [Data]
+                if !pressed { before = [] }
+                else if a.panel == "mf", n < 12 {  // select its Mf menu every time: page [1] = Menu B, else Menu A
+                    before = ResolveNav.press(a.page == [1] ? ResolveNav.mfMenuB : ResolveNav.mfMenuA, on: "mf")
+                } else { before = pageSwitch(for: a) }
+                return before + [Hub.frame(pressed ? Hub.buttonDown : Hub.buttonUp, [.u32(p), .u32(UInt32(n))])]
             }
             if a.type == .resetBall || a.type == .resetRing, pressed, let b = a.ball {
                 let targets: [Control] = a.type == .resetBall ? [.ballX(b), .ballY(b)] : [.ring(b)]

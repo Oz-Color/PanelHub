@@ -189,6 +189,8 @@ for (line, want) in [("  Sizing    Primary      Log    ", ["Sizing", "Primary", 
                      ("Base Mem  Auto Color Switch TL  ", ["Base Mem", "Auto Color", "Switch TL"]),
                      ("Base Mem Reset        Cursor On ", ["Base Mem Reset", "", "Cursor On"]),
                      ("Saturation    Hue  Master Offset", ["Saturation", "Hue", "Master Offset"]),
+                     ("En/Dis All En/Dis Node Del Node ", ["En/Dis All", "En/Dis Node", "Del Node"]),
+                     (" Add Ser.   Add Par.   Add Lay. ", ["Add Ser.", "Add Par.", "Add Lay."]),
                      ("  \u{FFFD}\u{FFFD}\u{FFFD}     Lum Lift            ", ["", "Lum Lift", ""])] {
     check(ResolveNav.columns(line) == want, "columns of '\(line)': \(ResolveNav.columns(line))")
 }
@@ -208,6 +210,17 @@ let op = Profile(app: "DaVinci Resolve", layouts: ["default": Layout(controls: [
 let opened = om.handle(.button(27, pressed: true), profile: op, mode: nil, controls: nil).map { cmdAndFields($0).1[1] }
 check(opened == [12, 12, 13, 13, 2, 2], "open page [1, 2]: home, next main page, page button: \(opened)")
 check(om.handle(.button(27, pressed: false), profile: op, mode: nil, controls: nil).isEmpty, "open page release sends nothing")
+
+// Mf keys 0-11 select their Mf menu first: Menu B (page [1]) = Mf 18, Menu A = Mf 12; transport keys don't
+var mfm = Mapper()
+let mfp = Profile(app: "DaVinci Resolve", layouts: ["default": Layout(controls: [
+    "button 43": Assignment(type: .element, panel: "mf", number: 9, page: [1]), "button 45": Assignment(type: .element, panel: "mf", number: 0),
+    "button 50": Assignment(type: .element, panel: "mf", number: 15)])])
+let mfPress = { (b: Int) in mfm.handle(.button(b, pressed: true), profile: mfp, mode: nil, controls: nil).map { cmdAndFields($0) } }
+check(mfPress(43).map { $0.1[1] } == [18, 18, 9] && mfPress(43)[0].1[0] == Hub.panelID("mf"), "Menu B, then Prev Node")
+check(mfPress(45).map { $0.1[1] } == [12, 12, 0], "Menu A, then Prev Frame")
+check(mfPress(50).map { $0.1[1] } == [15], "Play Forward: no menu")
+check(mfm.handle(.button(43, pressed: false), profile: mfp, mode: nil, controls: nil).count == 1, "release: just the key")
 
 // Starter profile parses and names real controls
 let starterURL = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)  // build.sh runs from the project root

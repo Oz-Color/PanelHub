@@ -42,8 +42,14 @@ struct ResolveAction {
                                    (5, "Redo"), (6, "Prev Keyframe"), (7, "Next Keyframe"), (8, "Loop"), (9, "Add Keyframe"),
                                    (10, "Static Keyframe"), (11, "Save"), (13, "Play Reverse"), (14, "Stop"),
                                    (15, "Play Forward"), (16, "Prev Clip"), (17, "Next Clip")]
+        // Mf Menu B (page [1]); Menu A is the mf list above.
+        let mfB: [(Int, String)] = [(0, "Add Serial Node"), (1, "Add Parallel Node"), (2, "Add Layer Node"),
+                                    (3, "Enable/Disable All Nodes"), (4, "Enable/Disable Node"), (5, "Delete Node"),
+                                    (6, "Grab Still"), (7, "Play Still"), (8, "Unmix"),
+                                    (9, "Prev Node"), (10, "Next Node"), (11, "Base Mem")]
         var out = tk.map { ResolveAction(name: $0.1, panel: "tk", number: $0.0, page: nil, movement: false) }
             + mf.map { ResolveAction(name: $0.1, panel: "mf", number: $0.0, page: nil, movement: false) }
+            + mfB.map { ResolveAction(name: $0.1, panel: "mf", number: $0.0, page: [1], movement: false) }
             + [("Lift", 0), ("Gamma", 3), ("Gain", 6)].flatMap { name, n in [
                 ResolveAction(name: "\(name) wheel left/right", panel: "tk", number: n, page: nil, movement: true),
                 ResolveAction(name: "\(name) wheel up/down", panel: "tk", number: n + 1, page: nil, movement: true),
@@ -55,7 +61,7 @@ struct ResolveAction {
             for (n, label) in p.knobs.enumerated() where !label.isEmpty {
                 out.append(ResolveAction(name: "\(p.name) · \(label)", panel: "kb", number: n, page: p.path, movement: true))
             }
-            // A page that leaves the Bt showing its main page's buttons (Gallery) has no buttons of its own.
+            // A page that leaves the Bt showing its main page's buttons (HSL Q) has no buttons of its own.
             let main = Set(pages.filter { $0.path[0] == p.path[0] }.map(\.name))
             let own = p.buttons.filter { !$0.isEmpty }
             guard !own.isEmpty, !Set(own).isSubset(of: main) else { continue }
