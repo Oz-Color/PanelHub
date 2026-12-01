@@ -2,6 +2,7 @@
 # Builds Panel Hub.app with the Command Line Tools (no Xcode needed). Runs the tests first.
 #   ./build.sh           build into build/
 #   ./build.sh install   build, copy to /Applications and open it
+#   ./build.sh dmg       build, then build/PanelHub.dmg (notarized) to attach to a GitHub release
 #   ./build.sh icon      redraw Resources/AppIcon.icns from tools/make_icon.swift
 set -euo pipefail
 cd "${0:A:h}"
@@ -60,4 +61,28 @@ if [ "${1:-}" = "install" ]; then
   /usr/bin/ditto "$APP" "/Applications/Panel Hub.app"
   open "/Applications/Panel Hub.app"
   echo "Installed in /Applications"
+fi
+if [ "${1:-}" = "dmg" ]; then
+  /bin/rm -rf build/dmg build/PanelHub.dmg
+  mkdir build/dmg
+  /usr/bin/ditto "$APP" "build/dmg/Panel Hub.app"
+  ln -s /Applications build/dmg/Applications
+  hdiutil create -quiet -volname "Panel Hub" -srcfolder build/dmg -fs HFS+ -format UDZO build/PanelHub.dmg
+  /bin/rm -rf build/dmg
+  # Notarized when signed with Developer ID and the notarytool login is saved under NOTARY_PROFILE
+  # (once: xcrun notarytool store-credentials oz-color-notary --apple-id ... --team-id ...).
+  NOTARY_PROFILE="${NOTARY_PROFILE:-oz-color-notary}"
+  case "$SIGN_ID" in
+    "Developer ID Application:"*)
+      if xcrun notarytool history --keychain-profile "$NOTARY_PROFILE" >/dev/null 2>&1; then
+        codesign --force --timestamp --sign "$SIGN_ID" build/PanelHub.dmg
+        xcrun notarytool submit build/PanelHub.dmg --keychain-profile "$NOTARY_PROFILE" --wait
+        xcrun stapler staple build/PanelHub.dmg
+        spctl -a -t open --context context:primary-signature -v build/PanelHub.dmg
+      else
+        echo "Not notarized: no notarytool login saved as \"$NOTARY_PROFILE\"."
+      fi ;;
+    *) echo "Not notarized: needs a Developer ID Application certificate." ;;
+  esac
+  echo "Built build/PanelHub.dmg (v$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' Info.plist))"
 fi

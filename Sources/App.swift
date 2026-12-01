@@ -36,8 +36,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             UserDefaults.standard.set(true, forKey: "loginAsked")
             try? SMAppService.mainApp.register()
         }
-        MainMenu.install(about: #selector(openAbout), mapping: #selector(openMapper), target: self)
+        MainMenu.install(about: #selector(openAbout), mapping: #selector(openMapper), updates: #selector(checkForUpdates), target: self)
         store.prepare()
+        Updater.shared.start()
 
         panel.onConnect = { [weak self] _ in self?.update() }
         panel.onEvent = { [weak self] e in self?.route(e) }
@@ -153,6 +154,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         header.view = view
         menu.addItem(header)
         menu.addItem(.separator())
+        if let update = Updater.shared.available {
+            let updater = Updater.shared
+            let title = updater.installing ? "Installing Panel Hub \(update.version)…"
+                : updater.canInstall ? "Install Panel Hub \(update.version) and Relaunch" : "Download Panel Hub \(update.version)…"
+            menu.addItem(withTitle: title, action: updater.installing ? nil : #selector(installUpdate), keyEquivalent: "")
+            if let problem = updater.installProblem { menu.addItem(withTitle: problem, action: nil, keyEquivalent: "").isEnabled = false }
+            menu.addItem(.separator())
+        }
         menu.addItem(withTitle: "Mapping…", action: #selector(openMapper), keyEquivalent: "m")
         if hub.links.contains(where: { $0.name == "DaVinci Resolve" }) {
             menu.addItem(withTitle: learning ?? "Learn Resolve Actions", action: learning == nil ? #selector(learnResolve) : nil, keyEquivalent: "")
@@ -163,6 +172,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let login = menu.addItem(withTitle: "Open at Login", action: #selector(toggleLogin), keyEquivalent: "")
         login.state = SMAppService.mainApp.status == .enabled ? .on : .off
         menu.addItem(.separator())
+        menu.addItem(withTitle: "Check for Updates…", action: #selector(checkForUpdates), keyEquivalent: "")
         menu.addItem(withTitle: "About Panel Hub", action: #selector(openAbout), keyEquivalent: "")
         for item in menu.items where item.action != nil { item.target = self }
     }
@@ -191,6 +201,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         activeLink.map(\.name).flatMap { profiles[$0] != nil ? $0 : nil } ?? profiles.keys.sorted().first ?? ""
     }
     @objc private func openAbout() { About.show() }
+    @MainActor @objc private func installUpdate() { Updater.shared.install() }
+    @objc private func checkForUpdates() {
+        Task { @MainActor in
+            let updater = Updater.shared
+            await updater.check()
+            let alert = NSAlert()
+            if let update = updater.available {
+                alert.messageText = "Panel Hub \(update.version) is available"
+                alert.informativeText = "You have \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?")."
+                alert.addButton(withTitle: updater.canInstall ? "Install and Relaunch" : "Download")
+                alert.addButton(withTitle: "Later")
+            } else {
+                alert.messageText = updater.result ?? "Up to date"
+            }
+            NSApp.activate(ignoringOtherApps: true)
+            if alert.runModal() == .alertFirstButtonReturn { updater.install() }
+        }
+    }
     @objc private func openMapper() { mapperWindow.show(store: store, app: currentProfileName) }
     @objc private func toggleLogin() {
         if SMAppService.mainApp.status == .enabled { try? SMAppService.mainApp.unregister() }

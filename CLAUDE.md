@@ -102,3 +102,9 @@ Our own findings:
 4. Resolve native hand-over.
 5. Tangent Mapper import, Silverstack check, Export/Import.
 6. Later: Daylight, LED feedback, on-screen labels.
+
+## Updates and releases
+
+- Repo: github.com/Oz-Color/PanelHub (moved from Briantoma/PanelHub on 2026-12-01). Updater.swift and Installer.swift are BackupMonitor's, without notifications: checks GitHub's latest release at launch and daily, and from "Check for Updates…" (menu bar menu and app menu). A newer version shows at the top of the menu bar menu; it installs in place after checking bundle ID, newer version, Oz Color Developer ID and Gatekeeper.
+- The check reads the public GitHub API without login, so it only works while the repo is public.
+- Release: bump CFBundleShortVersionString and CFBundleVersion in Info.plist, `zsh ./build.sh dmg` (notarized with the `oz-color-notary` keychain profile), then `gh release create vX.Y.Z build/PanelHub.dmg -R Oz-Color/PanelHub`. The tag must match the version.

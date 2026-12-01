@@ -77,7 +77,7 @@ enum DockPresence {
 
 /// App menu shown while a window is open: gives the windows Cmd-W, and text fields Cmd-C, Cmd-V, Cmd-A.
 enum MainMenu {
-    static func install(about: Selector, mapping: Selector, target: AnyObject) {
+    static func install(about: Selector, mapping: Selector, updates: Selector, target: AnyObject) {
         let main = NSMenu()
         func submenu(_ title: String, _ items: [NSMenuItem]) {
             let menu = NSMenu(title: title)
@@ -93,6 +93,7 @@ enum MainMenu {
         }
         submenu("Panel Hub", [
             item("About Panel Hub", about, "", target: target),
+            item("Check for Updates…", updates, "", target: target),
             .separator(),
             item("Mapping…", mapping, "m", [.command, .shift], target: target),
             .separator(),
