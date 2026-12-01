@@ -1,0 +1,515 @@
+{
+  "app": "DaVinci Resolve",
+  "layouts": {
+    "default": {
+      "controls": {
+        "ball 0 x": {
+          "name": "Tk Left ball X",
+          "number": 0,
+          "panel": "tk",
+          "type": "element"
+        },
+        "ball 0 y": {
+          "name": "Tk Left ball Y",
+          "number": 1,
+          "panel": "tk",
+          "type": "element"
+        },
+        "ball 1 x": {
+          "name": "Tk Middle ball X",
+          "number": 3,
+          "panel": "tk",
+          "type": "element"
+        },
+        "ball 1 y": {
+          "name": "Tk Middle ball Y",
+          "number": 4,
+          "panel": "tk",
+          "type": "element"
+        },
+        "ball 2 x": {
+          "name": "Tk Right ball X",
+          "number": 6,
+          "panel": "tk",
+          "type": "element"
+        },
+        "ball 2 y": {
+          "name": "Tk Right ball Y",
+          "number": 7,
+          "panel": "tk",
+          "type": "element"
+        },
+        "button 0": {
+          "name": "Reset Lum Lift",
+          "number": 0,
+          "page": [
+            0,
+            1
+          ],
+          "panel": "kb",
+          "type": "element"
+        },
+        "button 1": {
+          "name": "Reset Lum Gamma",
+          "number": 1,
+          "page": [
+            0,
+            1
+          ],
+          "panel": "kb",
+          "type": "element"
+        },
+        "button 10": {
+          "name": "Reset Hue",
+          "number": 7,
+          "page": [
+            0,
+            1
+          ],
+          "panel": "kb",
+          "type": "element"
+        },
+        "button 11": {
+          "name": "Reset Lum Mix",
+          "number": 5,
+          "page": [
+            0,
+            1
+          ],
+          "panel": "kb",
+          "type": "element"
+        },
+        "button 12": {
+          "name": "Primary \u00b7 Auto Color",
+          "number": 1,
+          "page": [
+            0,
+            1
+          ],
+          "panel": "bt",
+          "type": "element"
+        },
+        "button 16": {
+          "name": "Undo",
+          "number": 2,
+          "panel": "mf",
+          "type": "element"
+        },
+        "button 17": {
+          "name": "Redo",
+          "number": 5,
+          "panel": "mf",
+          "type": "element"
+        },
+        "button 2": {
+          "name": "Reset Lum Gain",
+          "number": 2,
+          "page": [
+            0,
+            1
+          ],
+          "panel": "kb",
+          "type": "element"
+        },
+        "button 20": {
+          "name": "Bypass",
+          "number": 7,
+          "panel": "tk",
+          "type": "element"
+        },
+        "button 21": {
+          "name": "Node \u00b7 En/Dis Node",
+          "number": 7,
+          "page": [
+            0,
+            6
+          ],
+          "panel": "bt",
+          "type": "element"
+        },
+        "button 23": {
+          "name": "Loop",
+          "number": 8,
+          "panel": "mf",
+          "type": "element"
+        },
+        "button 24": {
+          "name": "Shift",
+          "type": "shift"
+        },
+        "button 29": {
+          "name": "HSL Q \u00b7 Highlight",
+          "number": 1,
+          "page": [
+            1,
+            0
+          ],
+          "panel": "bt",
+          "type": "element"
+        },
+        "button 3": {
+          "name": "Reset Contrast",
+          "number": 3,
+          "page": [
+            0,
+            1
+          ],
+          "panel": "kb",
+          "type": "element"
+        },
+        "button 31": {
+          "name": "Primary \u00b7 Cursor On",
+          "number": 8,
+          "page": [
+            0,
+            1
+          ],
+          "panel": "bt",
+          "type": "element"
+        },
+        "button 33": {
+          "name": "Reset Lift colour",
+          "number": 1,
+          "panel": "tk",
+          "type": "element"
+        },
+        "button 34": {
+          "name": "Reset Gamma colour",
+          "number": 3,
+          "panel": "tk",
+          "type": "element"
+        },
+        "button 35": {
+          "name": "Reset Gain colour",
+          "number": 5,
+          "panel": "tk",
+          "type": "element"
+        },
+        "button 36": {
+          "name": "Node \u00b7 Add Ser.",
+          "number": 0,
+          "page": [
+            0,
+            6
+          ],
+          "panel": "bt",
+          "type": "element"
+        },
+        "button 37": {
+          "name": "Window \u00b7 Add",
+          "number": 2,
+          "page": [
+            1,
+            2
+          ],
+          "panel": "bt",
+          "type": "element"
+        },
+        "button 38": {
+          "name": "Add Keyframe",
+          "number": 9,
+          "panel": "mf",
+          "type": "element"
+        },
+        "button 4": {
+          "name": "Reset Pivot",
+          "number": 4,
+          "page": [
+            0,
+            1
+          ],
+          "panel": "kb",
+          "type": "element"
+        },
+        "button 41": {
+          "name": "Prev Keyframe",
+          "number": 6,
+          "panel": "mf",
+          "type": "element"
+        },
+        "button 42": {
+          "name": "Next Keyframe",
+          "number": 7,
+          "panel": "mf",
+          "type": "element"
+        },
+        "button 45": {
+          "name": "Prev Frame",
+          "number": 0,
+          "panel": "mf",
+          "type": "element"
+        },
+        "button 46": {
+          "name": "Next Frame",
+          "number": 1,
+          "panel": "mf",
+          "type": "element"
+        },
+        "button 47": {
+          "name": "Prev Clip",
+          "number": 16,
+          "panel": "mf",
+          "type": "element"
+        },
+        "button 48": {
+          "name": "Next Clip",
+          "number": 17,
+          "panel": "mf",
+          "type": "element"
+        },
+        "button 49": {
+          "name": "Play Reverse",
+          "number": 13,
+          "panel": "mf",
+          "type": "element"
+        },
+        "button 5": {
+          "name": "Reset Mid Detail",
+          "number": 4,
+          "page": [
+            0,
+            7
+          ],
+          "panel": "kb",
+          "type": "element"
+        },
+        "button 50": {
+          "name": "Play Forward",
+          "number": 15,
+          "panel": "mf",
+          "type": "element"
+        },
+        "button 51": {
+          "name": "Stop",
+          "number": 14,
+          "panel": "mf",
+          "type": "element"
+        },
+        "button 6": {
+          "name": "Reset Color Boost",
+          "number": 1,
+          "page": [
+            0,
+            7
+          ],
+          "panel": "kb",
+          "type": "element"
+        },
+        "button 7": {
+          "name": "Reset Shadows",
+          "number": 3,
+          "page": [
+            0,
+            7
+          ],
+          "panel": "kb",
+          "type": "element"
+        },
+        "button 8": {
+          "name": "Reset Highlights",
+          "number": 0,
+          "page": [
+            0,
+            7
+          ],
+          "panel": "kb",
+          "type": "element"
+        },
+        "button 9": {
+          "name": "Reset Saturation",
+          "number": 6,
+          "page": [
+            0,
+            1
+          ],
+          "panel": "kb",
+          "type": "element"
+        },
+        "knob 0": {
+          "name": "Primary \u00b7 Lum Lift",
+          "number": 0,
+          "page": [
+            0,
+            1
+          ],
+          "panel": "kb",
+          "type": "element"
+        },
+        "knob 1": {
+          "name": "Primary \u00b7 Lum Gamma",
+          "number": 1,
+          "page": [
+            0,
+            1
+          ],
+          "panel": "kb",
+          "type": "element"
+        },
+        "knob 10": {
+          "name": "Primary \u00b7 Hue",
+          "number": 7,
+          "page": [
+            0,
+            1
+          ],
+          "panel": "kb",
+          "type": "element"
+        },
+        "knob 11": {
+          "name": "Primary \u00b7 Lum Mix",
+          "number": 5,
+          "page": [
+            0,
+            1
+          ],
+          "panel": "kb",
+          "type": "element"
+        },
+        "knob 2": {
+          "name": "Primary \u00b7 Lum Gain",
+          "number": 2,
+          "page": [
+            0,
+            1
+          ],
+          "panel": "kb",
+          "type": "element"
+        },
+        "knob 3": {
+          "name": "Primary \u00b7 Contrast",
+          "number": 3,
+          "page": [
+            0,
+            1
+          ],
+          "panel": "kb",
+          "type": "element"
+        },
+        "knob 4": {
+          "name": "Primary \u00b7 Pivot",
+          "number": 4,
+          "page": [
+            0,
+            1
+          ],
+          "panel": "kb",
+          "type": "element"
+        },
+        "knob 5": {
+          "name": "Primary Adj \u00b7 Mid Detail",
+          "number": 4,
+          "page": [
+            0,
+            7
+          ],
+          "panel": "kb",
+          "type": "element"
+        },
+        "knob 6": {
+          "name": "Primary Adj \u00b7 Color Boost",
+          "number": 1,
+          "page": [
+            0,
+            7
+          ],
+          "panel": "kb",
+          "type": "element"
+        },
+        "knob 7": {
+          "name": "Primary Adj \u00b7 Shadows",
+          "number": 3,
+          "page": [
+            0,
+            7
+          ],
+          "panel": "kb",
+          "type": "element"
+        },
+        "knob 8": {
+          "name": "Primary Adj \u00b7 Highlights",
+          "number": 0,
+          "page": [
+            0,
+            7
+          ],
+          "panel": "kb",
+          "type": "element"
+        },
+        "knob 9": {
+          "name": "Primary \u00b7 Saturation",
+          "number": 6,
+          "page": [
+            0,
+            1
+          ],
+          "panel": "kb",
+          "type": "element"
+        },
+        "ring 0": {
+          "name": "Tk Left ring",
+          "number": 2,
+          "panel": "tk",
+          "type": "element"
+        },
+        "ring 1": {
+          "name": "Tk Middle ring",
+          "number": 5,
+          "panel": "tk",
+          "type": "element"
+        },
+        "ring 2": {
+          "name": "Tk Right ring",
+          "number": 8,
+          "panel": "tk",
+          "type": "element"
+        }
+      },
+      "shift": {
+        "button 33": {
+          "name": "Reset Lift",
+          "number": 2,
+          "panel": "tk",
+          "type": "element"
+        },
+        "button 34": {
+          "name": "Reset Gamma",
+          "number": 4,
+          "panel": "tk",
+          "type": "element"
+        },
+        "button 35": {
+          "name": "Reset Gain",
+          "number": 6,
+          "panel": "tk",
+          "type": "element"
+        },
+        "button 38": {
+          "name": "Static Keyframe",
+          "number": 10,
+          "panel": "mf",
+          "type": "element"
+        },
+        "button 45": {
+          "name": "First Frame",
+          "number": 3,
+          "panel": "mf",
+          "type": "element"
+        },
+        "button 46": {
+          "name": "Last Frame",
+          "number": 4,
+          "panel": "mf",
+          "type": "element"
+        },
+        "ring 2": {
+          "acceleration": 2,
+          "name": "Transport wheel",
+          "number": 2,
+          "panel": "mf",
+          "sensitivity": 2,
+          "type": "element"
+        }
+      }
+    }
+  }
+}

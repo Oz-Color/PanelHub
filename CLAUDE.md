@@ -1,0 +1,104 @@
+# Panel Hub
+
+Called BlackTangent until 0.2.0, then Tangent Emulator until 0.3.0 (both 2026-12-01). Bundle ID stays fr.oz-color.tangentemulator on purpose: settings, active presets and the login item carry over. On launch it moves Application Support/Tangent Emulator to Application Support/Panel Hub once. Before that, bundle ID was fr.oz-color.blacktangent. On first launch it carries over BlackTangent's profile (as the Livegrade preset "Default") and settings, except pause.
+
+macOS menu bar app that lets a Blackmagic DaVinci Resolve Micro Color Panel (USB, pid 0xDA0F) drive apps that support Tangent panels (Livegrade, Silverstack, Daylight, Resolve), with its own mapping per app. It stands in for Tangent Hub. Swift + AppKit/SwiftUI, no Xcode project: `build.sh` compiles with `swiftc`, same pattern as BackupMonitor. Thomas is a DIT, not a Swift developer: no bold, no em dashes in replies.
+
+## Build
+
+- `zsh ./build.sh`: runs `tests/main.swift`, then builds `build/Panel Hub.app` (universal, macOS 13+), signed like BackupMonitor.
+- `zsh ./build.sh install`: also copies to /Applications and opens it.
+- Python test tools in `tools/` (run with `.venv/bin/python`): `panel.py` prints decoded panel events, `map_controls.py` names controls (wrote `tools/controls.json`), `fake_hub.py` logs what an app sends to the Hub.
+
+## Panel protocol (found by experiment, Dec 2026)
+
+Full reference: Bipedal/BMD-MicroColorPanel-Tools, PANEL_PROTOCOL.md (CC0, Windows-tested, firmware 2.2.0). What it adds to our findings:
+- Keep-alive: the panel turns off about 60 s after the last `0a 01`, used or not. Resend every 20 s (Resolve: 30 s). After a timeout, backlight and LEDs must be resent too.
+- Backlight: feature 3 = `03 b b`, b = 0 to 100. Init: `0a 01` then `03 64 64`. No disable report: on quit send backlight 0, LEDs off, let the timer expire.
+- LEDs: output report 4, 6 bytes, bit n = byte n/8: 0 Bypass (red), 1 User, 2 Offset, 3 Disable (red), 4 Shift up, 5 Shift down, 6 Play still, 7 Wipe still, 8 Highlight, 9 Viewer, 10 Cursor. Output report 2: Resolve sends zeros, no visible effect.
+- Knobs: 1 count = 360 raw, about 4096 counts per turn, clockwise = +. Balls: both axes inverted vs screen. Rings: clockwise = +, 4800 raw (300 steps) per turn.
+- Feature 7 byte 1 = connection (00 BT, 02 USB unpaired, 03 USB paired), bytes 2-3 battery voltage; never write it. Feature/input 8 = battery [charging, level %].
+- Bluetooth LE HID uses the same reports and scales. USB plugged in takes over from BT.
+- Never map AUTO COLOR + STOP held together: that is the factory reset (clears BT pairing).
+- Their button bits are ours + 8 (they count the report ID byte).
+
+Our own findings:
+
+- One HID interface (plus a vendor interface with no endpoints and a DFU interface). Reports are vendor pages.
+- Feature report 10 = 1 switches the panel on: backlight on, input reports start. 0 = idle. No authentication (the Speed Editor handshake does not apply).
+- Input 2: 64-bit LE button mask. Buttons 0 to 51 used; 0 to 11 are the knob pushes, same order as the knobs.
+- Input 5: 3 balls (0 lift, 1 gamma, 2 gain) x (X, Y, ring), int32 LE deltas in steps of 4096.
+- Input 6: 16 int32 LE knob deltas; knobs 0 to 11 used, 12 to 15 never move.
+- Feature 9 = serial (ASCII), feature 1 = version, feature 7 drifts on its own (battery/power?). Output 2 (64 bits) and 4 (48 bits) are probably LEDs, untested.
+- hidapi/IOKit open it exclusively: Resolve loses it while we hold it.
+
+## Tangent Hub protocol
+
+- TCP 64246, frames = 4-byte BE length + payload, payload = 4-byte BE command + fields; strings are 4-byte length + bytes; floats BE IEEE.
+- Hub speaks first with InitiateComms (0x01: protocolRev, numPanels, then type + id per panel). The app answers with ApplicationDefinition (0x81: name, controls folder path, user path), ModeValue (0x85) and ParameterValue (0x82: id, float, bool) for each parameter, plus PanelConnectionStatesRequest (0xA5), answered with PanelConnectionState (0x35: panelID, bool) per panel.
+- Hub to app (IDs from CommandPost's hs/tangent.lua, TUBE 3.8): ParameterChange 0x02 (id, float increment), ParameterReset 0x03, MenuChange 0x05 (id, int32 increment), MenuReset 0x06, ActionOn 0x08, ModeChange 0x09, Transport 0x0A (jog int32, shuttle int32), ActionOff 0x0B.
+- Panel types: Wave 0x0A, Element-Tk 0x0C, Mf 0x0D, Kb 0x0E, Bt 0x0F, Ripple 0x11, Arc 0x12 to 0x14.
+- Captured from Thomas's real Element in Livegrade (tcpdump on lo0, decoded with tools/read_capture.py): balls send ParameterChange of a fixed 0.0155 per trackball count (0.1 to 0.9 per message, every ~40 ms), ignoring the parameter's StepSize (Lift Hue's is 0.00001). Rings send StepSize x count (Lift Level: 0.0001 to 0.0019 per message). A reset button sends one ParameterReset per parameter, and Livegrade honours it. Livegrade never reconnects after the Hub restarts: relaunch it.
+- Balls in Livegrade (tested on the Micro 2026-12-01): a ball's "Hue" parameter is the left/right axis and "Saturation" is up/down, as X/Y deltas, not polar. Livegrade sizes each axis by the parameter's range, so the bridge sends range x Mapper.ballRangeUnit (0.062/360) per count; tuned by Thomas with the Feel window. Rings: step size x 1.2 per count. Balls drive CDL Offset/Power/Slope directly (0x0003300x/1x/2x): Livegrade's Lift/Gamma/Gain (0x2003...) are built on CDL, so the three balls moved at different speeds and the lift ball moved the gain wheel the opposite way. Rings stay on Lift/Gamma/Gain Level. The three rings feel different (Lift Level range is 1.0, Gamma/Gain 0.6, and they act differently): per-ring sliders in the Feel window.
+- Pomfort apps connect only if a process named `TangentHub` is running (they scan with proc_listallpids/proc_pidpath; name only, not path). The bridge runs a placeholder process with that name.
+- Real Hub: LaunchAgent `uk.co.tangentwave.hub` with KeepAlive. Pause with `launchctl bootout gui/<uid>/uk.co.tangentwave.hub`, restore with `launchctl bootstrap gui/<uid> /Library/LaunchAgents/uk.co.tangentwave.hub.plist`.
+- Livegrade's controls: `Livegrade.app/.../PomfortTangentWaveHIDDriver.framework/Resources/definitions/livegrade/controls.xml` (also element-*-map.xml defaults). Mode CDL = 0x00010001. Thomas's own Tangent Mapper maps live in `~/Library/Application Support/Tangent/Hub/<App>/`.
+
+## Resolve (Element emulation, tested 2026-12-01 with Thomas's Ripple and the Micro)
+
+- Resolve uses Tangent's unmanaged mode: Hub sends raw ButtonDown/Up (0x31/0x32: panel, button) and EncoderChange (0x33: panel, encoder, float counts); Resolve decides what they do. Set Resolve's control panel to Tangent Element. It reconnects to the Hub by itself (Livegrade doesn't).
+- Panel IDs like the real Hub: type << 16 | 1 (Tk 0x000C0001 ...). After ApplicationDefinition the bridge sends DisplayRefresh (0x34) for every panel: that's what makes Resolve treat Mf/Kb/Bt as present. Resolve then writes its displays (0xA1, several commands per frame), logged to ~/Library/Logs/Panel Hub/ (snapshot + history).
+- Tk encoders: per ball X, Y, ring = 0/1/2, 3/4/5, 6/7/8. Whole counts only (Resolve ignores fractions); balls x1, rings x8 (Micro ring ~300 counts a turn), knobs raw/360/4.
+- Tk buttons: 1/2 Lift colour / full Lift reset, 3/4 Gamma, 5/6 Gain, 7 Bypass; 0 and 8-11 nothing visible (one toggles "Level YRGB" on the Tk display).
+- Bt: 12 page buttons, 4 rows x 3, numbered row by row. Main page: Sizing, Primary, Log / Curves, H Clip, L Clip / Node, Primary Adj. Each page relabels the Bt and sets what the Kb knobs do (Kb also 4 x 3, row by row). Primary page Kb: Lum Lift, Lum Gamma, Lum Gain / Contrast, Pivot, Lum Mix / Saturation, Hue, Master Offset / R, G, B Offset. Nothing on the Kb until a page is chosen.
+- Mf buttons (tested): 0 Prev Frame, 1 Next Frame, 2 Undo / 3 First Frame, 4 Last Frame, 5 Redo / 6 Prev KF, 7 Next KF, 8 Loop / 9 Add (dynamic) KF, 10 Static KF, 11 Save (same 4 x 3 grid as its display), 13 Play Reverse, 14 Stop (assumed), 15 Play Forward, 16 Prev Clip, 17 Next Clip; 12 and 18-22 nothing seen. Mf encoder 2 = transport wheel (on Shift + right ring); encoders 0, 1, 3 nothing seen.
+- Pages: Bt 12 = back to the main page, Bt 13 = next main page (two main pages: Sizing, Primary, Log, Curves, H Clip, L Clip, Node, Primary Adj / HSL Q, HSL Q 2, Window, Blur, Key, Version, Gallery, Stereo 3D). A page = [main page index, page button]. Menu "Learn Resolve Actions" (ResolvePages.swift) walks them and saves each page's raw Kb/Bt display lines to Application Support/Panel Hub/Resolve pages.json; labels are split into the 3 columns of each 32-character line by ResolveNav.columns. Gallery leaves the Bt on its main page's buttons; ">" labels are page links (not offered as actions).
+- Actions by name (Thomas: map to an action, the bridge does the page switch): an element assignment may carry `page`; Mapper sends Home, Next main page x n, the page button before it, and remembers the page (a plain Bt press makes it unknown). "Open page" = page with no number. Mapping shows "Resolve action" with a searchable list (ResolveAction.all), raw panel/number under Advanced.
+- Kb button n = push of knob n (same page): resets that knob in Resolve (tested). Mapping gives a Micro knob's push that reset automatically when the knob gets a Resolve knob action, unless the push holds something else.
+- Acceleration per control (0 to 3): counts ^ (1 + a), so a slow move (1 count a report) gets the plain sensitivity and fast ones much more. Transport wheel: sensitivity 2, acceleration 2 (x10 / 1 felt right fast but jumped 5 frames on slow moves; 2 / 2 keeps 1 frame slow and matches that fast feel at ~5 counts a report).
+- During Mac sleep the panel drops off USB every ~2 min and the bridge gives the Hub back and takes it again; harmless.
+
+## Design decisions (agreed with Thomas, 2026-12-01)
+
+- Own mapping (not Tangent Mapper's), edited in a GUI. Profile per app, picked by the frontmost app; any app can have one (keyboard-only for apps that don't speak Tangent).
+- Inside a profile: a layout per app mode, plus a Shift layer while a chosen button is held.
+- A control's action: Tangent parameter, Tangent action, Tangent menu, keyboard shortcut (knobs: one key per direction), or bridge function (Shift, Fine, switch mode, switch profile).
+- Balls can be assigned as a set (hue, sat, level) in one click; axes still editable.
+- Feel: per-control sensitivity and invert, one acceleration curve per control type, Fine = quarter speed while held.
+- Parameter lists come from each app's controls file (path sent in ApplicationDefinition), cached after first connect.
+- Mapping window: drawing of the panel; select a control by clicking it or touching it on the panel.
+- Presets: ~/Library/Application Support/Panel Hub/Presets/<App>/<Preset>.json, one active per app (UserDefaults `activePreset.<app>`); new, duplicate, rename, delete, import, export from the mapping window.
+- One-time import from Tangent Mapper maps as a starting point (fixed Element to Micro pairing, shown).
+- Hub hand-off: take over only while the Micro Panel is plugged in; real Hub comes back on unplug, quit or crash. "Pause bridge" menu override. Starts at login.
+- Several apps at once: frontmost connected app gets the input.
+- Resolve: profile option "Native Micro Panel" (default: release the panel when Resolve is frontmost) or "Through the bridge".
+- Menu bar icon: a ball with a ring around it. Grey = no panel, white = panel on, green = app connected. Menu: profile and app mode, Open Mapper, Pause bridge, Quit.
+- Built and signed like BackupMonitor, same self-updater once it has a GitHub repo.
+
+## App baseline (same as BackupMonitor / CardRename)
+
+- Dock icon while any window (Mapping, Feel, About) is open: `DockPresence` in About.swift. Main menu (app/Edit/Window) for Cmd-W and text editing. About window with the Oz Color logo. Icon from `tools/make_icon.swift` (`zsh ./build.sh icon`).
+- Not yet: self-updater (needs a GitHub repo for BlackTangent).
+
+## Mapping window (step 2, built 2026-12-01)
+
+- MapperWindow.swift: panel drawing (positions from Blackmagic's top view, 1630 x 820), select by click or touch, inspector per control. Delete/Backspace clears the selection. No hex IDs shown anywhere (Thomas: "I don't care about them").
+- Reset a ball resets its X and Y only; Reset a ring is separate. Starter: Reset Lift/Gamma/Gain = ball, Shift + same key = ring.
+- Each app's controls.xml path is remembered in UserDefaults (`controlsPath.<app>`) when it connects; the window reloads it on open and on every connect.
+- Resolve on hold (Thomas has no Element to record). While Resolve runs with its Micro Panel setting, it also reacts to the panel, even in the background.
+
+## Mapping window, 0.2.0
+
+- Dark, fixed appearance. Toolbar: App, Preset menu, Mode (if the app has several), Normal/Shift, "Balls & rings" sets (Lift/Gamma/Gain, CDL Offset/Power/Slope, offered when the app has those bindings), overall sensitivity popover (balls, rings, knobs; replaced the Feel window).
+- A ball takes one colour wheel (an app binding): left/right and up/down always use the same wheel (Thomas: "they all do the same thing"). One sensitivity for the ball, invert per axis.
+- After switching from another Hub (real or ours), the port can stay refused for a minute or two while dead connections (Livegrade, Resolve's fuscript) clear; the listener retries every second.
+- Resolve connects to the Hub too (name "DaVinci Resolve", empty controls path).
+
+## Build order
+
+1. Menu bar app, panel, fake Hub, Hub hand-off, Livegrade driven by a starter profile file.
+2. Mapping window.
+3. Keyboard shortcuts, profiles for any app.
+4. Resolve native hand-over.
+5. Tangent Mapper import, Silverstack check, Export/Import.
+6. Later: Daylight, LED feedback, on-screen labels.

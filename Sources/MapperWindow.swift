@@ -1,0 +1,991 @@
+import AppKit
+import SwiftUI
+import UniformTypeIdentifiers
+
+// The mapping window: a drawing of the Micro Color Panel, a toolbar (app, preset, layer, combos,
+// sensitivity) and the selected control's action. Select by clicking the drawing or touching the panel.
+
+enum Theme {
+    static let background = Color(red: 0.075, green: 0.08, blue: 0.09)
+    static let card = Color(white: 0.115)
+    static let cardBorder = Color.white.opacity(0.07)
+    static let accent = Color(red: 0.04, green: 0.52, blue: 1.0)
+    static let text2 = Color.white.opacity(0.55)
+}
+
+/// Something you can select on the drawing. A knob covers its turn and its push; a ball its X and Y.
+enum Spot: Hashable {
+    case button(Int), knob(Int), ball(Int), ring(Int)
+
+    init(_ c: Control) {
+        switch c {
+        case .button(let i) where i < 12: self = .knob(i)   // knob pushes select their knob
+        case .button(let i): self = .button(i)
+        case .knob(let i): self = .knob(i)
+        case .ballX(let i), .ballY(let i): self = .ball(i)
+        case .ring(let i): self = .ring(i)
+        }
+    }
+}
+
+extension Spot {
+    var text: String {
+        switch self {
+        case .button(let i): return "button \(i)"
+        case .knob(let i): return "knob \(i)"
+        case .ball(let i): return "ball \(i)"
+        case .ring(let i): return "ring \(i)"
+        }
+    }
+
+    init?(text: String) {
+        let p = text.split(separator: " ")
+        guard p.count == 2, let i = Int(p[1]) else { return nil }
+        switch p[0] {
+        case "button": self = .button(i)
+        case "knob": self = .knob(i)
+        case "ball": self = .ball(i)
+        case "ring": self = .ring(i)
+        default: return nil
+        }
+    }
+
+    /// The panel controls a spot stands for, in a fixed order so two spots of the same kind line up.
+    var controls: [Control] {
+        switch self {
+        case .knob(let i): return [.knob(i), .button(i)]
+        case .button(let i): return [.button(i)]
+        case .ball(let i): return [.ballX(i), .ballY(i)]
+        case .ring(let i): return [.ring(i)]
+        }
+    }
+
+    func sameKind(_ o: Spot) -> Bool {
+        switch (self, o) {
+        case (.button, .button), (.knob, .knob), (.ball, .ball), (.ring, .ring): return true
+        default: return false
+        }
+    }
+
+    /// Top-centre of the control in the drawing, where its hover bubble goes.
+    var anchor: CGPoint {
+        switch self {
+        case .knob(let i): return CGPoint(x: PanelLayout.knobX[i], y: PanelLayout.knobY - 40)
+        case .button(let i):
+            let k = PanelLayout.buttons.first { $0.index == i }
+            return CGPoint(x: k?.x ?? 0, y: (k?.y ?? 0) - 30)
+        case .ball(let i): let c = PanelLayout.ballCenters[i]; return CGPoint(x: c.x, y: c.y - 96)
+        case .ring(let i): let c = PanelLayout.ballCenters[i]; return CGPoint(x: c.x, y: c.y - 166)
+        }
+    }
+}
+
+/// Positions measured from the panel's top view, in a 1630 x 820 drawing.
+enum PanelLayout {
+    static let size = CGSize(width: 1630, height: 820)
+    static let knobX: [CGFloat] = [91, 216, 341, 466, 628, 753, 878, 1003, 1165, 1290, 1415, 1540]
+    static let knobY: CGFloat = 160
+    static let knobLabels = ["Y LIFT", "Y GAMMA", "Y GAIN", "CONTRAST", "PIVOT", "MID DETAIL", "COLOR BOOST",
+                             "SHADOWS", "HIGHLIGHTS", "SATURATION", "HUE", "LUM MIX"]
+    static let ballCenters: [CGPoint] = [CGPoint(x: 431, y: 572), CGPoint(x: 816, y: 572), CGPoint(x: 1200, y: 572)]
+    static let ballNames = ["Left ball", "Middle ball", "Right ball"]
+    static let ringNames = ["Left ring", "Middle ring", "Right ring"]
+
+    struct Key { let index: Int; let label: String; let x: CGFloat; let y: CGFloat; var width: CGFloat = 72 }
+    static let buttons: [Key] = [
+        .init(index: 12, label: "AUTO\nCOLOR", x: 92, y: 284), .init(index: 13, label: "OFFSET", x: 182, y: 284),
+        .init(index: 14, label: "COPY", x: 92, y: 351), .init(index: 15, label: "PASTE", x: 182, y: 351),
+        .init(index: 16, label: "UNDO", x: 92, y: 418), .init(index: 17, label: "REDO", x: 182, y: 418),
+        .init(index: 18, label: "DELETE", x: 92, y: 485), .init(index: 19, label: "RESET", x: 182, y: 485),
+        .init(index: 20, label: "BYPASS", x: 92, y: 552), .init(index: 21, label: "DISABLE", x: 182, y: 552),
+        .init(index: 22, label: "USER", x: 92, y: 648), .init(index: 23, label: "LOOP", x: 182, y: 648),
+        .init(index: 24, label: "◤", x: 92, y: 715), .init(index: 25, label: "◢", x: 182, y: 715),
+        .init(index: 26, label: "PLAY\nSTILL", x: 341, y: 284), .init(index: 27, label: "WIPE\nSTILL", x: 431, y: 284),
+        .init(index: 28, label: "GRAB\nSTILL", x: 521, y: 284), .init(index: 29, label: "H/LITE", x: 680, y: 284),
+        .init(index: 30, label: "VIEWER", x: 770, y: 284), .init(index: 31, label: "CURSOR", x: 860, y: 284),
+        .init(index: 32, label: "SELECT", x: 950, y: 284), .init(index: 36, label: "ADD\nNODE", x: 1110, y: 284),
+        .init(index: 37, label: "ADD\nWINDOW", x: 1200, y: 284), .init(index: 38, label: "ADD\nKEYFRM", x: 1290, y: 284),
+        .init(index: 33, label: "RESET\nLIFT", x: 725, y: 351), .init(index: 34, label: "RESET\nGAMMA", x: 815, y: 351),
+        .init(index: 35, label: "RESET\nGAIN", x: 905, y: 351),
+        .init(index: 39, label: "PREV\nSTILL", x: 1449, y: 284), .init(index: 40, label: "NEXT\nSTILL", x: 1539, y: 284),
+        .init(index: 41, label: "PREV\nKEYFRM", x: 1449, y: 351), .init(index: 42, label: "NEXT\nKEYFRM", x: 1539, y: 351),
+        .init(index: 43, label: "PREV\nNODE", x: 1449, y: 418), .init(index: 44, label: "NEXT\nNODE", x: 1539, y: 418),
+        .init(index: 45, label: "PREV\nFRAME", x: 1449, y: 485), .init(index: 46, label: "NEXT\nFRAME", x: 1539, y: 485),
+        .init(index: 47, label: "PREV\nCLIP", x: 1449, y: 552), .init(index: 48, label: "NEXT\nCLIP", x: 1539, y: 552),
+        .init(index: 49, label: "◀", x: 1447, y: 648), .init(index: 50, label: "▶", x: 1538, y: 648),
+        .init(index: 51, label: "■", x: 1492, y: 715, width: 162),
+    ]
+
+    static func title(_ s: Spot) -> String {
+        switch s {
+        case .knob(let i): return knobLabels[i].capitalized + " knob"
+        case .button(let i): return (buttons.first { $0.index == i }?.label.replacingOccurrences(of: "\n", with: " ").capitalized ?? "Button") + " button"
+        case .ball(let i): return ballNames[i]
+        case .ring(let i): return ringNames[i]
+        }
+    }
+}
+
+// MARK: - Model
+
+final class MapperModel: ObservableObject {
+    let store: PresetStore
+    @Published var app: String { didSet { layout = Profile.defaultLayout; refreshControls() } }
+    @Published var layout = Profile.defaultLayout
+    @Published var shift = false
+    @Published var selected: Spot? = .ball(0)
+    @Published var touchSelects = true
+    @Published var showActions = UserDefaults.standard.bool(forKey: "mapper.showActions") {
+        didSet { UserDefaults.standard.set(showActions, forKey: "mapper.showActions") }
+    }
+    @Published var hovered: Spot?
+    @Published private(set) var controls: AppControls?
+
+    init(store: PresetStore, app: String) {
+        self.store = store
+        self.app = app
+        refreshControls()
+    }
+
+    /// Read the app's parameter/action list; again whenever an app connects (it may not have yet).
+    func refreshControls() {
+        controls = UserDefaults.standard.string(forKey: "controlsPath.\(app)").flatMap { AppControls.load(folder: $0) }
+        resolveCatalog = ResolveCatalog.load()
+    }
+
+    /// Resolve's pages, from Learn Resolve Actions.
+    @Published private(set) var resolveCatalog: ResolveCatalog?
+
+    var profile: Profile? { store.current(app) }
+
+    func assignment(_ c: Control) -> Assignment? { profile?.assignment(c.key, layout: layout, shift: shift) }
+
+    func set(_ a: Assignment?, for c: Control) {
+        objectWillChange.send()
+        store.update(app) { $0.assign(a, to: c.key, layout: layout, shift: shift) }
+    }
+
+    func edit(_ change: (inout Profile) -> Void) {
+        objectWillChange.send()
+        store.update(app, change)
+    }
+
+    /// Remove whatever the selected control does (a knob: its turn and its push; a ball: both axes).
+    func clearSelected() {
+        guard let s = selected else { return }
+        for c in s.controls { set(nil, for: c) }
+    }
+
+    /// A touch on the real panel selects that control (presses, or clear movement).
+    func touched(_ e: PanelEvent) {
+        // Holding the panel's own Shift button shows the Shift layer while it's held.
+        if case .button(let i, let pressed) = e,
+           profile?.assignment(Control.button(i).key, layout: layout, shift: false)?.type == .shift {
+            shift = pressed
+            return
+        }
+        guard touchSelects else { return }
+        let spot: Spot
+        switch e {
+        case .button(let i, let pressed): guard pressed else { return }; spot = Spot(.button(i))
+        case .move(let c, let amount): guard abs(amount) > 1 else { return }; spot = Spot(c)
+        }
+        if spot != selected { selected = spot }
+    }
+
+    /// Drag and drop: swap what two controls of the same kind do (nothing is lost).
+    func move(from: Spot, to: Spot) {
+        guard from != to, from.sameKind(to) else { return }
+        edit { p in
+            for (a, b) in zip(from.controls, to.controls) {
+                let x = p.assignment(a.key, layout: layout, shift: shift), y = p.assignment(b.key, layout: layout, shift: shift)
+                p.assign(y, to: a.key, layout: layout, shift: shift)
+                p.assign(x, to: b.key, layout: layout, shift: shift)
+            }
+        }
+        selected = to
+    }
+
+    /// Text for the hover bubble and the drawing: what a spot does.
+    func summary(_ s: Spot) -> String {
+        switch s {
+        case .knob(let i):
+            let turn = label(assignment(.knob(i))), push = label(assignment(.button(i)))
+            if turn == nil && push == nil { return "Not assigned" }
+            return "Turn: \(turn ?? "nothing")" + (push.map { "\nPush: \($0)" } ?? "")
+        case .ball(let i): return wheel(i).map { "Wheel: \($0)" } ?? "Not assigned"
+        default: return s.controls.compactMap { label(assignment($0)) }.first ?? "Not assigned"
+        }
+    }
+
+    /// The wheel on a ball, by name, when its X and Y match one of the app's bindings.
+    func wheel(_ ball: Int) -> String? {
+        guard let x = assignment(.ballX(ball))?.tangentID, let y = assignment(.ballY(ball))?.tangentID else { return nil }
+        return controls?.wheels.first { $0.members[0] == x && $0.members[1] == y }?.name ?? "Custom"
+    }
+
+    /// Name of what a control does, for labels. Never an ID.
+    func label(_ a: Assignment?) -> String? {
+        guard let a else { return nil }
+        switch a.type {
+        case .shift: return "Shift"
+        case .fine: return "Fine"
+        case .element:
+            if let n = a.name, !n.isEmpty { return n }
+            let panel = AssignmentEditor.elementPanels.first { $0.0 == a.panel }?.1 ?? "Element"
+            return "\(panel) \(a.number ?? 0)"
+        case .resetBall: return "Reset \(PanelLayout.ballNames[a.ball ?? 0].lowercased())"
+        case .resetRing: return "Reset \(PanelLayout.ringNames[a.ball ?? 0].lowercased())"
+        default:
+            guard a.tangentID != nil else {   // kind chosen, target not yet
+                return ["parameter": "Parameter", "reset": "Reset", "action": "Action", "menu": "Menu", "mode": "Mode"][a.type.rawValue, default: "Action"] + ": not chosen"
+            }
+            if let id = a.tangentID, let n = controls?.parameters[id]?.name ?? controls?.actions[id]
+                ?? controls?.menus[id] ?? controls?.modes[id] {
+                return a.type == .reset ? "Reset \(n)" : n
+            }
+            return a.name ?? "Unknown"
+        }
+    }
+
+    // MARK: Presets (name prompts and files)
+
+    func newPreset(copy: Bool) {
+        guard let name = Self.askName(copy ? "Duplicate preset" : "New preset",
+                                      default: copy ? "\(profile?.name ?? "Preset") copy" : "New preset") else { return }
+        objectWillChange.send()
+        store.create(app, named: name, copy: copy)
+    }
+
+    func renamePreset() {
+        guard let old = profile?.name, let new = Self.askName("Rename preset", default: old) else { return }
+        objectWillChange.send()
+        store.rename(app, from: old, to: new)
+    }
+
+    func deletePreset() {
+        guard let name = profile?.name else { return }
+        let alert = NSAlert()
+        alert.messageText = "Delete the preset “\(name)”?"
+        alert.informativeText = "This can't be undone. Export it first if you may want it back."
+        alert.addButton(withTitle: "Delete")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        objectWillChange.send()
+        store.delete(app, name)
+    }
+
+    func exportPreset() {
+        guard let name = profile?.name else { return }
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.json]
+        panel.nameFieldStringValue = "\(app) - \(name).json"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do { try store.export(app, name, to: url) } catch { Self.problem("Could not export the preset", error) }
+    }
+
+    func importPreset() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.json]
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            objectWillChange.send()
+            let imported = try store.importPreset(from: url)
+            if imported != app { app = imported }
+        } catch {
+            Self.problem("That file isn't a Panel Hub preset", error)
+        }
+    }
+
+    static func askName(_ title: String, default value: String) -> String? {
+        let alert = NSAlert()
+        alert.messageText = title
+        let field = NSTextField(string: value)
+        field.frame = NSRect(x: 0, y: 0, width: 260, height: 24)
+        alert.accessoryView = field
+        alert.addButton(withTitle: "OK")
+        alert.addButton(withTitle: "Cancel")
+        alert.window.initialFirstResponder = field
+        guard alert.runModal() == .alertFirstButtonReturn else { return nil }
+        let name = field.stringValue.trimmingCharacters(in: .whitespaces)
+        return name.isEmpty ? nil : name
+    }
+
+    static func problem(_ title: String, _ error: Error) {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = error.localizedDescription
+        alert.runModal()
+    }
+}
+
+// MARK: - Panel drawing
+
+struct PanelDrawing: View {
+    @ObservedObject var model: MapperModel
+
+    var body: some View {
+        GeometryReader { geo in
+            let s = min(geo.size.width / PanelLayout.size.width, geo.size.height / PanelLayout.size.height)
+            ZStack(alignment: .topLeading) {
+                RoundedRectangle(cornerRadius: 70)
+                    .fill(LinearGradient(colors: [Color(white: 0.16), Color(white: 0.08)], startPoint: .top, endPoint: .bottom))
+                    .overlay(RoundedRectangle(cornerRadius: 70).stroke(Color.white.opacity(0.08), lineWidth: 2))
+                    .shadow(color: .black.opacity(0.6), radius: 30, y: 16)
+                RoundedRectangle(cornerRadius: 14).fill(Color.black.opacity(0.55))   // the tablet slot
+                    .frame(width: 1450, height: 44).position(x: 815, y: 62)
+                ForEach(0..<12, id: \.self) { knob($0) }
+                ForEach(PanelLayout.buttons, id: \.index) { key($0) }
+                ForEach(0..<3, id: \.self) { ball($0) }
+                bubble
+            }
+            .frame(width: PanelLayout.size.width, height: PanelLayout.size.height, alignment: .topLeading)
+            .scaleEffect(s, anchor: .topLeading)
+            .frame(width: PanelLayout.size.width * s, height: PanelLayout.size.height * s, alignment: .topLeading)
+        }
+        .aspectRatio(PanelLayout.size.width / PanelLayout.size.height, contentMode: .fit)
+    }
+
+    private func isSelected(_ s: Spot) -> Bool { model.selected == s }
+
+    private func knob(_ i: Int) -> some View {
+        let assigned = model.label(model.assignment(.knob(i)))
+        let on = isSelected(.knob(i))
+        let x = PanelLayout.knobX[i], y = PanelLayout.knobY
+        return ZStack {
+            Circle()   // flat-topped knob: plain cap, thin rim, no sphere shading
+                .fill(Color(white: 0.2))
+                .overlay(Circle().inset(by: 5).fill(Color(white: 0.24)))
+                .overlay(Circle().stroke(on ? Theme.accent : Color.white.opacity(0.14), lineWidth: on ? 5 : 1.5))
+                .shadow(color: on ? Theme.accent.opacity(0.8) : .black.opacity(0.5), radius: on ? 14 : 4, y: on ? 0 : 3)
+                .frame(width: 64, height: 64)
+                .position(x: x, y: y)
+            Text(PanelLayout.knobLabels[i]).font(.system(size: 14, weight: .semibold)).tracking(0.5)
+                .foregroundStyle(Color.white.opacity(0.7))
+                .position(x: x, y: y + 52)
+            Text(assigned ?? "–").font(.system(size: 14, weight: .medium))
+                .foregroundStyle(assigned == nil ? Color.white.opacity(0.25) : Theme.accent)
+                .lineLimit(1).minimumScaleFactor(0.6).frame(width: 118)
+                .position(x: x, y: y + 72)
+            interactive(.knob(i), Color.clear.contentShape(Rectangle()).frame(width: 120, height: 130))
+                .position(x: x, y: y + 22)
+        }
+    }
+
+    private func key(_ k: PanelLayout.Key) -> some View {
+        let a = model.assignment(.button(k.index))
+        let on = isSelected(.button(k.index))
+        let face = model.showActions ? (model.label(a) ?? k.label) : k.label
+        return interactive(.button(k.index),
+            Text(face).font(.system(size: model.showActions && a != nil ? 10.5 : 12.5, weight: .bold))
+                .multilineTextAlignment(.center).lineLimit(3).minimumScaleFactor(0.6)
+                .foregroundStyle(a == nil ? Color.white.opacity(model.showActions ? 0.35 : 0.75) : Color.white)
+                .padding(.horizontal, 3)
+                .frame(width: k.width, height: 48)
+                .background(
+                    RoundedRectangle(cornerRadius: 8)
+                        .fill(LinearGradient(colors: a == nil ? [Color(white: 0.24), Color(white: 0.17)]
+                                                              : [Theme.accent.opacity(0.55), Theme.accent.opacity(0.3)],
+                                             startPoint: .top, endPoint: .bottom)))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(on ? Theme.accent : Color.white.opacity(0.1), lineWidth: on ? 4 : 1))
+                .shadow(color: on ? Theme.accent.opacity(0.8) : .black.opacity(0.5), radius: on ? 12 : 3, y: on ? 0 : 2)
+                .contentShape(Rectangle()))
+            .position(x: k.x, y: k.y)
+    }
+
+    private func ball(_ i: Int) -> some View {
+        let c = PanelLayout.ballCenters[i]
+        let ringOn = isSelected(.ring(i)), ballOn = isSelected(.ball(i))
+        let ringLabel = model.label(model.assignment(.ring(i)))
+        return ZStack {
+            interactive(.ring(i),
+                Circle()   // ring: knurled band
+                    .fill(RadialGradient(colors: [Color(white: 0.2), Color(white: 0.12)], center: .center, startRadius: 90, endRadius: 160))
+                    .overlay(knurl.opacity(0.5))
+                    .overlay(Circle().stroke(ringOn ? Theme.accent : Color.white.opacity(0.1), lineWidth: ringOn ? 6 : 1.5))
+                    .shadow(color: ringOn ? Theme.accent.opacity(0.7) : .black.opacity(0.6), radius: ringOn ? 18 : 10, y: ringOn ? 0 : 6)
+                    .frame(width: 320, height: 320)
+                    .contentShape(Circle()))
+            Circle().fill(Color.black.opacity(0.7)).frame(width: 212, height: 212).allowsHitTesting(false)
+            interactive(.ball(i),
+                Circle()   // ball: glossy sphere
+                    .fill(RadialGradient(colors: [Color(white: 0.42), Color(white: 0.1), Color(white: 0.02)],
+                                         center: UnitPoint(x: 0.35, y: 0.3), startRadius: 4, endRadius: 110))
+                    .overlay(Ellipse().fill(Color.white.opacity(0.28)).frame(width: 46, height: 26).offset(x: -34, y: -42))
+                    .overlay(Circle().stroke(ballOn ? Theme.accent : Color.white.opacity(0.08), lineWidth: ballOn ? 6 : 1))
+                    .shadow(color: ballOn ? Theme.accent.opacity(0.8) : .clear, radius: 16)
+                    .frame(width: 180, height: 180)
+                    .contentShape(Circle()))
+            VStack(spacing: 2) {
+                Text(model.wheel(i) ?? "").font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.accent)
+                if model.showActions, let ringLabel {
+                    Text("Ring: \(ringLabel)").font(.system(size: 13, weight: .medium)).foregroundStyle(Theme.accent.opacity(0.8))
+                }
+            }
+            .offset(y: model.showActions ? 190 : 182).allowsHitTesting(false)
+        }
+        .position(c)
+    }
+
+    /// Click to select, hover to see what it does, drag onto another control of the same kind to swap.
+    private func interactive<V: View>(_ spot: Spot, _ view: V) -> some View {
+        view
+            .onTapGesture { model.selected = spot }
+            .onHover { inside in
+                if inside { model.hovered = spot } else if model.hovered == spot { model.hovered = nil }
+            }
+            .onDrag { NSItemProvider(object: spot.text as NSString) }
+            .onDrop(of: [.plainText], isTargeted: nil) { providers in
+                guard let p = providers.first else { return false }
+                _ = p.loadObject(ofClass: NSString.self) { obj, _ in
+                    guard let text = obj as? String, let from = Spot(text: text) else { return }
+                    DispatchQueue.main.async { model.move(from: from, to: spot) }
+                }
+                return true
+            }
+    }
+
+    /// Hover bubble: what the control under the pointer does, right above it.
+    @ViewBuilder private var bubble: some View {
+        if let h = model.hovered {
+            Text(model.summary(h)).font(.system(size: 15, weight: .medium)).foregroundStyle(.white)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 12).padding(.vertical, 7)
+                .background(RoundedRectangle(cornerRadius: 9).fill(Color.black.opacity(0.88)))
+                .overlay(RoundedRectangle(cornerRadius: 9).stroke(Theme.accent.opacity(0.6)))
+                .fixedSize()
+                .position(h.anchor)
+                .allowsHitTesting(false)
+        }
+    }
+
+    private var knurl: some View {
+        ZStack {
+            ForEach(0..<72, id: \.self) { n in
+                Rectangle().fill(Color.white.opacity(0.18)).frame(width: 2, height: 28)
+                    .offset(y: -132).rotationEffect(.degrees(Double(n) * 5))
+            }
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+// MARK: - Window content
+
+struct MapperView: View {
+    @ObservedObject var model: MapperModel
+    @ObservedObject var store: PresetStore
+    @State private var showSensitivity = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            toolbar
+                .frame(height: MapperWindow.toolbarHeight)
+                .padding(.leading, 84).padding(.trailing, 16)
+            Divider().overlay(Color.white.opacity(0.06))
+            HStack(alignment: .top, spacing: 0) {
+                VStack(alignment: .leading, spacing: 12) {
+                    PanelDrawing(model: model)
+                    HStack(spacing: 24) {
+                        Toggle("Select a control by touching it on the panel", isOn: $model.touchSelects)
+                        Toggle("Show actions on the buttons", isOn: $model.showActions)
+                        Spacer()
+                        Text("Drag a control onto another to swap them").foregroundStyle(Theme.text2.opacity(0.7))
+                    }
+                    .font(.callout).foregroundStyle(Theme.text2)
+                    Spacer(minLength: 0)
+                }
+                .padding(20)
+                .frame(minWidth: 640)
+                ScrollView { inspector.padding(18) }
+                    .frame(width: 370)
+                    .background(Color.white.opacity(0.025))
+            }
+        }
+        .background(Theme.background)
+        .tint(Theme.accent)
+    }
+
+    // MARK: Toolbar
+
+    private var toolbar: some View {
+        HStack(spacing: 12) {
+            Menu {
+                ForEach(store.presets.keys.sorted(), id: \.self) { a in
+                    Button(a) { model.app = a }
+                }
+            } label: {
+                Text("App: " + (model.app.isEmpty ? "None" : model.app)).font(.system(size: 13, weight: .medium))
+            }
+            .menuStyle(.borderlessButton).fixedSize().tint(Color.white.opacity(0.75))
+            .padding(.horizontal, 10).padding(.vertical, 5)
+            .background(RoundedRectangle(cornerRadius: 7).fill(Theme.card))
+            .overlay(RoundedRectangle(cornerRadius: 7).stroke(Theme.cardBorder))
+            .help("The app this mapping is for")
+
+            Menu {
+                ForEach(store.names(model.app), id: \.self) { name in
+                    Button { model.objectWillChange.send(); store.select(model.app, name) } label: {
+                        if name == model.profile?.name { Label(name, systemImage: "checkmark") } else { Text(name) }
+                    }
+                }
+                Divider()
+                Button("New Preset…") { model.newPreset(copy: false) }
+                Button("Duplicate…") { model.newPreset(copy: true) }
+                Button("Rename…") { model.renamePreset() }
+                Button("Delete…") { model.deletePreset() }.disabled(store.names(model.app).count < 2)
+                Divider()
+                Button("Import…") { model.importPreset() }
+                Button("Export…") { model.exportPreset() }
+            } label: {
+                Text("Preset: \(model.profile?.name ?? "None")").font(.system(size: 13, weight: .medium))
+            }
+            .menuStyle(.borderlessButton).fixedSize().tint(Color.white.opacity(0.75))
+            .padding(.horizontal, 10).padding(.vertical, 5)
+            .background(RoundedRectangle(cornerRadius: 7).fill(Theme.card))
+            .overlay(RoundedRectangle(cornerRadius: 7).stroke(Theme.cardBorder))
+
+            if let modes = model.controls?.modes, modes.count > 1 {
+                Menu {
+                    Button("All modes") { model.layout = Profile.defaultLayout }
+                    ForEach(modes.keys.sorted(), id: \.self) { id in
+                        Button(modes[id] ?? "") { model.layout = String(format: "0x%08X", id) }
+                    }
+                } label: {
+                    Text("Mode: " + (model.layout == Profile.defaultLayout ? "All modes"
+                                     : UInt32(hex: model.layout).flatMap { modes[$0] } ?? "Mode"))
+                        .font(.system(size: 13, weight: .medium))
+                }
+                .menuStyle(.borderlessButton).fixedSize().tint(Color.white.opacity(0.75))
+                .padding(.horizontal, 10).padding(.vertical, 5)
+                .background(RoundedRectangle(cornerRadius: 7).fill(Theme.card))
+                .overlay(RoundedRectangle(cornerRadius: 7).stroke(Theme.cardBorder))
+            }
+
+            Spacer()
+
+            let combos = model.controls?.combos ?? []
+            if !combos.isEmpty {
+                Menu {
+                    ForEach(combos, id: \.title) { combo in
+                        Button(combo.title) {
+                            let names = model.controls?.parameters ?? [:]
+                            model.edit { p in
+                                for (b, wheel) in combo.wheels.enumerated() {
+                                    p.assignWheel(wheel, ball: b, withRing: true, layout: model.layout, shift: model.shift, names: names)
+                                }
+                            }
+                        }
+                    }
+                } label: {
+                    Text("Balls & rings").font(.system(size: 13, weight: .medium))
+                }
+                .menuStyle(.borderlessButton).fixedSize().tint(Color.white.opacity(0.75))
+                .padding(.horizontal, 10).padding(.vertical, 5)
+                .background(RoundedRectangle(cornerRadius: 7).fill(Theme.card))
+                .overlay(RoundedRectangle(cornerRadius: 7).stroke(Theme.cardBorder))
+                .help("Put a whole set on all three balls and rings")
+            }
+
+            Picker("", selection: $model.shift) {
+                Text("Normal").tag(false)
+                Text("Shift held").tag(true)
+            }
+            .pickerStyle(.segmented).labelsHidden().frame(width: 170)
+            .focusable(false)
+
+            Button { showSensitivity.toggle() } label: {
+                Image(systemName: "slider.horizontal.3").font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(.white)
+                    .frame(width: 32, height: 26)
+                    .background(RoundedRectangle(cornerRadius: 7).fill(Theme.card))
+                    .overlay(RoundedRectangle(cornerRadius: 7).stroke(Theme.cardBorder))
+            }
+            .buttonStyle(.plain)
+            .focusable(false)   // no focus ring on it when the window opens
+            .help("Overall sensitivity of balls, rings and knobs")
+            .popover(isPresented: $showSensitivity, arrowEdge: .bottom) { sensitivity }
+        }
+    }
+
+    private var sensitivity: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Overall sensitivity").font(.headline)
+            speed("Balls", model.profile?.ballXSpeed ?? 1) { v in model.edit { $0.ballXSpeed = v; $0.ballYSpeed = v } }
+            speed("Rings", model.profile?.ringSpeed ?? 1) { v in model.edit { $0.ringSpeed = v } }
+            speed("Knobs", model.profile?.knobSpeed ?? 1) { v in model.edit { $0.knobSpeed = v } }
+            Text("For the whole preset, on top of each control's own sensitivity.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .padding(16)
+        .frame(width: 360)
+    }
+
+    private func speed(_ title: String, _ value: Double, set: @escaping (Double?) -> Void) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title).font(.callout.weight(.medium))
+            SensitivityRow(value: value, set: set, label: nil)
+        }
+    }
+
+    // MARK: Inspector
+
+    private var inspector: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            if model.controls == nil {
+                Card(title: "Parameter list") {
+                    Text("Launch \(model.app) once with Panel Hub running so its parameters and actions can be read.")
+                        .font(.callout).foregroundStyle(.orange)
+                }
+            }
+            if let s = model.selected {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(PanelLayout.title(s)).font(.system(size: 20, weight: .bold))
+                    Text(model.shift ? "Shift layer" : "Normal layer").font(.caption).foregroundStyle(Theme.text2)
+                }
+                switch s {
+                case .knob(let i):
+                    AssignmentEditor(title: "Turn", control: .knob(i), movement: true, model: model)
+                    AssignmentEditor(title: "Push", control: .button(i), movement: false, model: model)
+                case .button(let i):
+                    AssignmentEditor(title: "Press", control: .button(i), movement: false, model: model)
+                case .ball(let i):
+                    BallEditor(ball: i, model: model)
+                case .ring(let i):
+                    AssignmentEditor(title: "Turn", control: .ring(i), movement: true, model: model)
+                }
+                Text("Delete clears this control.").font(.caption).foregroundStyle(Theme.text2)
+            } else {
+                Text("Click a control on the drawing, or touch it on the panel.").foregroundStyle(Theme.text2)
+            }
+        }
+    }
+}
+
+/// A dark rounded section with a small caps title.
+struct Card<Content: View>: View {
+    let title: String
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(title.uppercased()).font(.system(size: 10, weight: .semibold)).tracking(0.9).foregroundStyle(Theme.text2)
+            content
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 12).fill(Theme.card))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.cardBorder))
+    }
+}
+
+/// A ball takes one colour wheel: left/right and up/down always belong to the same wheel.
+struct BallEditor: View {
+    let ball: Int
+    @ObservedObject var model: MapperModel
+
+    var body: some View {
+        let x = model.assignment(.ballX(ball)), y = model.assignment(.ballY(ball))
+        let wheels = model.controls?.wheels ?? []
+        Card(title: "Colour wheel") {
+            Menu {
+                Button("Nothing") { model.set(nil, for: .ballX(ball)); model.set(nil, for: .ballY(ball)) }
+                Divider()
+                ForEach(wheels, id: \.name) { w in
+                    Button(w.name) {
+                        let names = model.controls?.parameters ?? [:]
+                        model.edit { $0.assignWheel(w, ball: ball, withRing: false, layout: model.layout, shift: model.shift, names: names) }
+                    }
+                }
+            } label: {
+                Text(model.wheel(ball) ?? "Nothing").frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if x != nil || y != nil {
+                SensitivityRow(value: x?.sensitivity ?? y?.sensitivity ?? 1, set: { v in
+                    for c in [Control.ballX(ball), .ballY(ball)] {
+                        if var a = model.assignment(c) { a.sensitivity = v; model.set(a, for: c) }
+                    }
+                })
+                Toggle("Invert left / right", isOn: invert(.ballX(ball)))
+                Toggle("Invert up / down", isOn: invert(.ballY(ball)))
+            }
+            if let name = model.wheel(ball), let w = wheels.first(where: { $0.name == name }), w.members.count > 2 {
+                Button("Also put its level on the \(PanelLayout.ringNames[ball].lowercased())") {
+                    let names = model.controls?.parameters ?? [:]
+                    model.edit { $0.assignWheel(w, ball: ball, withRing: true, layout: model.layout, shift: model.shift, names: names) }
+                }
+                .buttonStyle(.link)
+            }
+        }
+    }
+
+    private func invert(_ c: Control) -> Binding<Bool> {
+        Binding(get: { model.assignment(c)?.invert == true }, set: { v in
+            if var a = model.assignment(c) { a.invert = v ? true : nil; model.set(a, for: c) }
+        })
+    }
+}
+
+/// Edits one control's action in the current layout and layer.
+struct AssignmentEditor: View {
+    let title: String
+    let control: Control
+    let movement: Bool
+    @ObservedObject var model: MapperModel
+
+    private var kinds: [(Assignment.Kind?, String)] {
+        movement
+            ? [(nil, "Nothing"), (.parameter, "Parameter"), (.menu, "Menu (step through)"), (.element, elementTitle)]
+            : [(nil, "Nothing"), (.action, "Action"), (.reset, "Reset a parameter"), (.resetBall, "Reset a ball"),
+               (.resetRing, "Reset a ring"), (.menu, "Menu, next item"), (.mode, "Switch app mode"),
+               (.shift, "Shift (hold)"), (.fine, "Fine (hold)"), (.element, elementTitle)]
+    }
+
+    private var elementTitle: String {
+        model.app == "DaVinci Resolve" ? "Resolve action" : movement ? "Element panel control" : "Element panel button"
+    }
+
+    var body: some View {
+        let a = model.assignment(control)
+        Card(title: title) {
+            Picker("Does", selection: Binding<Assignment.Kind?>(
+                get: { a?.type },
+                set: { k in model.set(k.map { Assignment(type: $0) }, for: control) })) {
+                ForEach(kinds, id: \.1) { Text($0.1).tag($0.0) }
+            }
+            if let a {
+                target(a)
+                if movement && (a.type == .parameter || a.type == .menu || a.type == .element) {
+                    SensitivityRow(value: a.sensitivity ?? 1) { v in
+                        var b = a; b.sensitivity = v; model.set(b, for: control)
+                    }
+                    HStack {
+                        Text("Acceleration")
+                        Slider(value: Binding(get: { a.acceleration ?? 0 }, set: { v in
+                            var b = a; b.acceleration = v < 0.02 ? nil : (v * 100).rounded() / 100; model.set(b, for: control)
+                        }), in: 0...3)
+                        Text(a.acceleration.map { String(format: "%.2f", $0) } ?? "Off").monospacedDigit().frame(width: 40, alignment: .trailing)
+                    }
+                    .help("Sensitivity sets slow, precise moves. Acceleration bends the curve so fast moves go much further. Off = steady.")
+                    Toggle("Invert direction", isOn: Binding(get: { a.invert == true }, set: { v in
+                        var b = a; b.invert = v ? true : nil; model.set(b, for: control)
+                    }))
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func target(_ a: Assignment) -> some View {
+        let c = model.controls
+        switch a.type {
+        case .parameter, .reset:
+            ItemPicker(items: (c?.parameters ?? [:]).mapValues(\.name), selected: a.tangentID, savedName: a.name,
+                       placeholder: "Choose a parameter") { set(a, id: $0, name: $1) }
+        case .action:
+            ItemPicker(items: c?.actions ?? [:], selected: a.tangentID, savedName: a.name, placeholder: "Choose an action") { set(a, id: $0, name: $1) }
+        case .menu:
+            ItemPicker(items: c?.menus ?? [:], selected: a.tangentID, savedName: a.name, placeholder: "Choose a menu") { set(a, id: $0, name: $1) }
+        case .mode:
+            ItemPicker(items: c?.modes ?? [:], selected: a.tangentID, savedName: a.name, placeholder: "Choose a mode") { set(a, id: $0, name: $1) }
+        case .resetBall, .resetRing:
+            let ring = a.type == .resetRing
+            let names = ring ? PanelLayout.ringNames : PanelLayout.ballNames
+            Picker(ring ? "Ring" : "Ball", selection: Binding(get: { a.ball ?? 0 }, set: { v in
+                var b = a; b.ball = v; b.name = "Reset \(names[v].lowercased())"; model.set(b, for: control)
+            })) {
+                ForEach(0..<3, id: \.self) { Text(names[$0]).tag($0) }
+            }
+        case .element:
+            // Resolve: pick an action by name; the bridge switches Resolve's page first when needed.
+            let actions = ResolveAction.all(model.resolveCatalog).filter { $0.movement == movement }
+            ItemPicker(items: Dictionary(uniqueKeysWithValues: actions.enumerated().map { (UInt32($0.offset), $0.element.name) }),
+                       selected: actions.firstIndex { $0.panel == a.panel && $0.number == a.number && $0.page == a.page }.map(UInt32.init),
+                       savedName: a.name, placeholder: "Choose a Resolve action") { i, name in
+                let r = actions[Int(i)]
+                var b = a; b.panel = r.panel; b.number = r.number; b.page = r.page; b.name = name
+                model.set(b, for: control)
+                // A Resolve knob's push (Kb button n, same page) resets it: give the Micro knob's push that too,
+                // unless the push already does something else.
+                if case .knob(let k) = control, r.panel == "kb" {
+                    let push = model.assignment(.button(k))
+                    if push == nil || push?.name?.hasPrefix("Reset ") == true {
+                        model.set(Assignment(type: .element, panel: "kb", number: r.number, page: r.page,
+                                             name: "Reset " + (name.components(separatedBy: " · ").last ?? name)), for: .button(k))
+                    }
+                }
+            }
+            if model.resolveCatalog == nil {
+                Text("Run Learn Resolve Actions from the menu to list every page's knobs and buttons.")
+                    .font(.caption).foregroundStyle(Theme.text2)
+            }
+            // Raw Element control, for anything not in the list.
+            DisclosureGroup("Advanced") {
+                Picker("Panel", selection: Binding(get: { a.panel ?? "" }, set: { v in
+                    var b = a; b.panel = v; b.number = b.number ?? 0; b.page = nil; b.name = nil; model.set(b, for: control)
+                })) {
+                    Text("Choose").tag("")
+                    ForEach(Self.elementPanels, id: \.0) { Text($0.1).tag($0.0) }
+                }
+                Stepper(value: Binding(get: { a.number ?? 0 }, set: { v in
+                    var b = a; b.number = v; b.page = nil; b.name = nil; model.set(b, for: control)
+                }), in: 0...63) {
+                    Text("\(movement ? "Encoder" : "Button") \(a.number ?? 0)")
+                }
+            }
+            .font(.caption)
+        case .shift:
+            Text("While held, controls use the Shift layer.").font(.caption).foregroundStyle(Theme.text2)
+        case .fine:
+            Text("While held, everything moves at a quarter of the speed.").font(.caption).foregroundStyle(Theme.text2)
+        }
+    }
+
+    static let elementPanels = [("tk", "Element Tk"), ("mf", "Element Mf"), ("kb", "Element Kb"), ("bt", "Element Bt")]
+
+    private func set(_ a: Assignment, id: UInt32, name: String) {
+        var b = a
+        b.id = String(format: "0x%08X", id)
+        b.name = name
+        model.set(b, for: control)
+    }
+}
+
+/// Logarithmic sensitivity slider, x0.05 to x20, 1 = default (stored as nil).
+struct SensitivityRow: View {
+    let value: Double
+    let set: (Double?) -> Void
+    var label: String? = "Sensitivity"
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if let label { Text(label).foregroundStyle(Theme.text2) }
+            Slider(value: Binding(get: { log10(value) }, set: { v in
+                let s = (pow(10, v) * 100).rounded() / 100
+                set(s == 1 ? nil : s)
+            }), in: log10(0.05)...log10(20))
+            Text(String(format: "×%.2f", value)).monospacedDigit().frame(width: 50, alignment: .trailing)
+            Button("1×") { set(nil) }.buttonStyle(.borderless).font(.caption)
+        }
+    }
+}
+
+/// A button showing the chosen item; opens a searchable list of the app's items.
+struct ItemPicker: View {
+    let items: [UInt32: String]
+    let selected: UInt32?
+    var savedName: String? = nil   // name stored in the preset, shown when the app's list isn't loaded
+    let placeholder: String
+    let choose: (UInt32, String) -> Void
+    @State private var open = false
+    @State private var search = ""
+
+    var body: some View {
+        Button { open = true } label: {
+            HStack {
+                Text(selected.flatMap { items[$0] } ?? savedName ?? (selected == nil ? placeholder : "Unknown"))
+                    .lineLimit(1)
+                Spacer()
+                Image(systemName: "magnifyingglass").foregroundStyle(Theme.text2)
+            }
+            .padding(.horizontal, 10).padding(.vertical, 6)
+            .background(RoundedRectangle(cornerRadius: 7).fill(Color.white.opacity(0.06)))
+            .overlay(RoundedRectangle(cornerRadius: 7).stroke(Theme.cardBorder))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .popover(isPresented: $open, arrowEdge: .leading) {
+            VStack(spacing: 8) {
+                TextField("Search", text: $search).textFieldStyle(.roundedBorder)
+                List(filtered, id: \.0) { id, name in
+                    Button {
+                        choose(id, name)
+                        open = false
+                    } label: {
+                        Text(name).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+                if items.isEmpty {
+                    Text("No list yet: launch the app once with Panel Hub running.").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .padding(10)
+            .frame(width: 380, height: 420)
+        }
+    }
+
+    private var filtered: [(UInt32, String)] {
+        let words = search.lowercased().split(separator: " ")
+        return items.filter { _, n in words.allSatisfy { n.lowercased().contains($0) } }
+            .sorted { $0.value.localizedStandardCompare($1.value) == .orderedAscending }
+            .map { ($0.key, $0.value) }
+    }
+}
+
+/// Keeps one mapping window, reopened from the menu.
+final class MapperWindow: NSObject, NSWindowDelegate {
+    static let toolbarHeight: CGFloat = 46
+    static let inspectorWidth: CGFloat = 370
+    static let minWidth: CGFloat = 1080
+
+    /// Window height for a width: the drawing fills the space left of the inspector, no dark margins.
+    static func height(forWidth w: CGFloat) -> CGFloat {
+        let drawing = (w - inspectorWidth - 40) * PanelLayout.size.height / PanelLayout.size.width
+        return (toolbarHeight + 1 + 20 + drawing + 12 + 22 + 20).rounded()
+    }
+
+    func windowWillResize(_ sender: NSWindow, to size: NSSize) -> NSSize {
+        let w = max(size.width, Self.minWidth)
+        return NSSize(width: w, height: Self.height(forWidth: w))
+    }
+
+    private var window: NSWindow?
+    private(set) var model: MapperModel?
+
+    var isVisible: Bool { window?.isVisible == true }
+
+    func show(store: PresetStore, app: String) {
+        if window == nil {
+            let m = MapperModel(store: store, app: app)
+            model = m
+            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1180, height: Self.height(forWidth: 1180)),
+                             styleMask: [.titled, .closable, .resizable, .miniaturizable, .fullSizeContentView],
+                             backing: .buffered, defer: false)
+            w.title = "Panel Hub"
+            w.titlebarAppearsTransparent = true
+            w.titleVisibility = .hidden
+            w.delegate = self
+            w.appearance = NSAppearance(named: .darkAqua)
+            w.backgroundColor = NSColor(red: 0.075, green: 0.08, blue: 0.09, alpha: 1)
+            w.isReleasedWhenClosed = false
+            w.contentView = NSHostingView(rootView: MapperView(model: m, store: store))
+            w.center()
+            w.setFrameAutosaveName("PanelHubMapper")
+            let width = max(w.frame.width, Self.minWidth)   // a saved frame may predate the fixed proportions
+            w.setContentSize(NSSize(width: width, height: Self.height(forWidth: width)))
+            DockPresence.track(w)
+            window = w
+            // Delete / Backspace clears the selected control (not while typing in a field).
+            // Holding Shift on the keyboard shows the Shift layer while it's held.
+            NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] e in
+                guard let self, e.window === self.window, let m = self.model else { return e }
+                let held = e.modifierFlags.contains(.shift)
+                if m.shift != held { m.shift = held }
+                return e
+            }
+            NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
+                guard let self, let w = self.window, e.window === w, e.keyCode == 51 || e.keyCode == 117,
+                      !(w.firstResponder is NSText) else { return e }
+                self.model?.clearSelected()
+                return nil
+            }
+        } else if let m = model, !app.isEmpty, m.app != app {
+            m.app = app
+        } else {
+            model?.refreshControls()
+        }
+        DockPresence.show()
+        window?.makeKeyAndOrderFront(nil)
+        window?.makeFirstResponder(nil)   // nothing highlighted when it opens
+    }
+}

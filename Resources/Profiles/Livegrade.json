@@ -1,0 +1,271 @@
+{
+  "app": "Livegrade",
+  "layouts": {
+    "default": {
+      "controls": {
+        "ball 0 x": {
+          "id": "0x00033002",
+          "name": "Offset Hue (left/right)",
+          "type": "parameter"
+        },
+        "ball 0 y": {
+          "id": "0x00033003",
+          "name": "Offset Saturation (up/down)",
+          "type": "parameter"
+        },
+        "ball 1 x": {
+          "id": "0x00033012",
+          "name": "Power Hue (left/right)",
+          "type": "parameter"
+        },
+        "ball 1 y": {
+          "id": "0x00033013",
+          "name": "Power Saturation (up/down)",
+          "type": "parameter"
+        },
+        "ball 2 x": {
+          "id": "0x00033022",
+          "name": "Slope Hue (left/right)",
+          "type": "parameter"
+        },
+        "ball 2 y": {
+          "id": "0x00033023",
+          "name": "Slope Saturation (up/down)",
+          "type": "parameter"
+        },
+        "button 0": {
+          "id": "0x20033003",
+          "name": "Reset Lift Saturation",
+          "type": "reset"
+        },
+        "button 1": {
+          "id": "0x00031002",
+          "name": "Reset Move Horizontally",
+          "type": "reset"
+        },
+        "button 10": {
+          "id": "0x00042009",
+          "name": "Reset Slope Green",
+          "type": "reset"
+        },
+        "button 11": {
+          "id": "0x0004200A",
+          "name": "Reset Slope Blue",
+          "type": "reset"
+        },
+        "button 14": {
+          "id": "0x20060200",
+          "name": "Copy Look and Filters",
+          "type": "action"
+        },
+        "button 15": {
+          "id": "0x20060300",
+          "name": "Paste Look and Filters",
+          "type": "action"
+        },
+        "button 2": {
+          "id": "0x00031003",
+          "name": "Reset Move Vertically",
+          "type": "reset"
+        },
+        "button 23": {
+          "id": "0x200c0300",
+          "name": "Toggle Playback",
+          "type": "action"
+        },
+        "button 24": {
+          "name": "Shift (Up Arrow)",
+          "type": "shift"
+        },
+        "button 25": {
+          "name": "Fine (Down Arrow)",
+          "type": "fine"
+        },
+        "button 28": {
+          "id": "0x200f0700",
+          "name": "Create Still for Selected Slot",
+          "type": "action"
+        },
+        "button 3": {
+          "id": "0x20033013",
+          "name": "Reset Gamma Saturation",
+          "type": "reset"
+        },
+        "button 33": {
+          "ball": 0,
+          "name": "Reset left ball",
+          "type": "resetBall"
+        },
+        "button 34": {
+          "ball": 1,
+          "name": "Reset middle ball",
+          "type": "resetBall"
+        },
+        "button 35": {
+          "ball": 2,
+          "name": "Reset right ball",
+          "type": "resetBall"
+        },
+        "button 4": {
+          "id": "0x00032002",
+          "name": "Reset Move Horizontally",
+          "type": "reset"
+        },
+        "button 45": {
+          "id": "0x200c0a00",
+          "name": "Previous Frame",
+          "type": "action"
+        },
+        "button 46": {
+          "id": "0x200c0900",
+          "name": "Next Frame",
+          "type": "action"
+        },
+        "button 47": {
+          "id": "0x200f0800",
+          "name": "Select Previous Shot",
+          "type": "action"
+        },
+        "button 48": {
+          "id": "0x200f0900",
+          "name": "Select Next Shot",
+          "type": "action"
+        },
+        "button 49": {
+          "id": "0x200c0400",
+          "name": "Play Reverse (Faster)",
+          "type": "action"
+        },
+        "button 5": {
+          "id": "0x00032003",
+          "name": "Reset Move Vertically",
+          "type": "reset"
+        },
+        "button 50": {
+          "id": "0x200c0600",
+          "name": "Play Forward (Faster)",
+          "type": "action"
+        },
+        "button 51": {
+          "id": "0x200c0500",
+          "name": "Stop",
+          "type": "action"
+        },
+        "button 6": {
+          "id": "0x20033023",
+          "name": "Reset Gain Saturation",
+          "type": "reset"
+        },
+        "button 7": {
+          "id": "0x00042006",
+          "name": "Reset Power Green",
+          "type": "reset"
+        },
+        "button 8": {
+          "id": "0x00042007",
+          "name": "Reset Power Blue",
+          "type": "reset"
+        },
+        "button 9": {
+          "id": "0x00042001",
+          "name": "Reset Saturation",
+          "type": "reset"
+        },
+        "knob 0": {
+          "id": "0x20033003",
+          "name": "Lift Saturation",
+          "type": "parameter"
+        },
+        "knob 1": {
+          "id": "0x00031002",
+          "name": "Move Horizontally",
+          "type": "parameter"
+        },
+        "knob 10": {
+          "id": "0x00042009",
+          "name": "Slope Green",
+          "type": "parameter"
+        },
+        "knob 11": {
+          "id": "0x0004200A",
+          "name": "Slope Blue",
+          "type": "parameter"
+        },
+        "knob 2": {
+          "id": "0x00031003",
+          "name": "Move Vertically",
+          "type": "parameter"
+        },
+        "knob 3": {
+          "id": "0x20033013",
+          "name": "Gamma Saturation",
+          "type": "parameter"
+        },
+        "knob 4": {
+          "id": "0x00032002",
+          "name": "Move Horizontally",
+          "type": "parameter"
+        },
+        "knob 5": {
+          "id": "0x00032003",
+          "name": "Move Vertically",
+          "type": "parameter"
+        },
+        "knob 6": {
+          "id": "0x20033023",
+          "name": "Gain Saturation",
+          "type": "parameter"
+        },
+        "knob 7": {
+          "id": "0x00042006",
+          "name": "Power Green",
+          "type": "parameter"
+        },
+        "knob 8": {
+          "id": "0x00042007",
+          "name": "Power Blue",
+          "type": "parameter"
+        },
+        "knob 9": {
+          "id": "0x00042001",
+          "name": "Saturation",
+          "type": "parameter"
+        },
+        "ring 0": {
+          "id": "0x20033001",
+          "name": "Lift Level",
+          "sensitivity": 1.4,
+          "type": "parameter"
+        },
+        "ring 1": {
+          "id": "0x20033011",
+          "name": "Gamma Level",
+          "type": "parameter"
+        },
+        "ring 2": {
+          "id": "0x20033021",
+          "name": "Gain Level",
+          "sensitivity": 4.03,
+          "type": "parameter"
+        }
+      },
+      "shift": {
+        "button 33": {
+          "ball": 0,
+          "name": "Reset left ring",
+          "type": "resetRing"
+        },
+        "button 34": {
+          "ball": 1,
+          "name": "Reset middle ring",
+          "type": "resetRing"
+        },
+        "button 35": {
+          "ball": 2,
+          "name": "Reset right ring",
+          "type": "resetRing"
+        }
+      }
+    }
+  }
+}

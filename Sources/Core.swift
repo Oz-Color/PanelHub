@@ -1,0 +1,551 @@
+import Foundation
+
+// Pure logic, no AppKit/IOKit: panel report decoding, Tangent Hub framing, controls.xml,
+// profiles and the mapping engine. Compiled into tests/main.swift as well as the app.
+
+// MARK: - Panel
+
+/// A physical control on the Micro Color Panel. Stable string keys are used in profile files.
+enum Control: Hashable {
+    case button(Int)          // 0...51 (0...11 are the knob pushes)
+    case knob(Int)            // 0...11
+    case ballX(Int), ballY(Int), ring(Int)  // 0 lift, 1 gamma, 2 gain
+
+    var key: String {
+        switch self {
+        case .button(let i): return "button \(i)"
+        case .knob(let i): return "knob \(i)"
+        case .ballX(let i): return "ball \(i) x"
+        case .ballY(let i): return "ball \(i) y"
+        case .ring(let i): return "ring \(i)"
+        }
+    }
+
+    init?(key: String) {
+        let p = key.split(separator: " ")
+        guard p.count >= 2, let i = Int(p[1]) else { return nil }
+        switch (p[0], p.count == 3 ? String(p[2]) : nil) {
+        case ("button", nil): self = .button(i)
+        case ("knob", nil): self = .knob(i)
+        case ("ring", nil): self = .ring(i)
+        case ("ball", "x"): self = .ballX(i)
+        case ("ball", "y"): self = .ballY(i)
+        default: return nil
+        }
+    }
+}
+
+enum PanelEvent: Equatable {
+    case button(Int, pressed: Bool)
+    case move(Control, Int)   // relative movement in panel steps
+}
+
+enum PanelReport {
+    static let vendorID = 0x1EDB, productID = 0xDA0F
+    static let ballStep: Int32 = 4096   // = 16 raw on the s24 value Bipedal documents
+    static let knobStep: Int32 = 360    // 1 count; about 4096 counts per turn (Bipedal)
+
+    /// Decode one input report (first byte = report ID). `buttons` keeps the last button mask.
+    static func decode(_ r: [UInt8], buttons: inout UInt64) -> [PanelEvent] {
+        guard let id = r.first else { return [] }
+        func i32(_ at: Int) -> Int32 {
+            Int32(bitPattern: UInt32(r[at]) | UInt32(r[at + 1]) << 8 | UInt32(r[at + 2]) << 16 | UInt32(r[at + 3]) << 24)
+        }
+        var out: [PanelEvent] = []
+        switch id {
+        case 2 where r.count >= 9:
+            var mask: UInt64 = 0
+            for i in 0..<8 { mask |= UInt64(r[1 + i]) << (8 * UInt64(i)) }
+            let changed = mask ^ buttons
+            buttons = mask
+            for i in 0..<64 where changed >> UInt64(i) & 1 == 1 {
+                out.append(.button(i, pressed: mask >> UInt64(i) & 1 == 1))
+            }
+        case 5 where r.count >= 37:
+            for b in 0..<3 {
+                let base = 1 + b * 12
+                for (n, c) in [Control.ballX(b), .ballY(b), .ring(b)].enumerated() {
+                    // ball axes are inverted relative to the screen; rings are clockwise = +
+                    let v = i32(base + n * 4) / ballStep * (n < 2 ? -1 : 1)
+                    if v != 0 { out.append(.move(c, Int(v))) }
+                }
+            }
+        case 6 where r.count >= 65:
+            for k in 0..<12 {
+                let raw = i32(1 + k * 4)
+                if raw != 0 { out.append(.move(.knob(k), Int(raw))) }  // raw; scaled by the mapper
+            }
+        default: break
+        }
+        return out
+    }
+}
+
+// MARK: - Tangent Hub protocol
+
+enum Hub {
+    static let port: UInt16 = 64246
+    // Hub -> app
+    static let initiateComms: UInt32 = 0x01, parameterChange: UInt32 = 0x02, parameterReset: UInt32 = 0x03
+    static let menuChange: UInt32 = 0x05, actionOn: UInt32 = 0x08, modeChange: UInt32 = 0x09
+    static let actionOff: UInt32 = 0x0B, panelConnectionState: UInt32 = 0x35
+    // Unmanaged panels (Resolve): raw button presses and encoder counts, the app decides what they do.
+    static let buttonDown: UInt32 = 0x31, buttonUp: UInt32 = 0x32, encoderChange: UInt32 = 0x33
+    // app -> Hub
+    static let applicationDefinition: UInt32 = 0x81, parameterValue: UInt32 = 0x82, modeValue: UInt32 = 0x85
+    static let panelConnectionStatesRequest: UInt32 = 0xA5, displayWrite: UInt32 = 0xA1
+    static let displayRefresh: UInt32 = 0x34  // Hub -> app: "write this panel's displays"
+    /// Panels we announce: an Element set. IDs numbered like the real Hub: type << 16 | unit number.
+    static let elementTypes: [String: UInt32] = ["tk": 0x0C, "mf": 0x0D, "kb": 0x0E, "bt": 0x0F]
+    static let panels: [(type: UInt32, id: UInt32)] = [0x0C, 0x0D, 0x0E, 0x0F].map { ($0, $0 << 16 | 1) }
+    static func panelID(_ element: String) -> UInt32? { elementTypes[element].map { $0 << 16 | 1 } }
+
+    enum Field { case u32(UInt32), i32(Int32), f32(Float), string(String) }
+
+    /// One framed message: 4-byte BE length, then command and fields.
+    static func frame(_ command: UInt32, _ fields: [Field] = []) -> Data {
+        var body = Data()
+        func put(_ v: UInt32) { withUnsafeBytes(of: v.bigEndian) { body.append(contentsOf: $0) } }
+        put(command)
+        for f in fields {
+            switch f {
+            case .u32(let v): put(v)
+            case .i32(let v): put(UInt32(bitPattern: v))
+            case .f32(let v): put(v.bitPattern)
+            case .string(let s): let d = Data(s.utf8); put(UInt32(d.count)); body.append(d)
+            }
+        }
+        var out = Data()
+        withUnsafeBytes(of: UInt32(body.count).bigEndian) { out.append(contentsOf: $0) }
+        return out + body
+    }
+
+    static func hello() -> Data {
+        frame(initiateComms, [.u32(5), .u32(UInt32(panels.count))] + panels.flatMap { [Field.u32($0.type), .u32($0.id)] })
+    }
+}
+
+/// Resolve's Bt page panel: Bt 12 = back to the main page, Bt 13 = next main page (found by experiment),
+/// then the page's own button. A page is [main page index, page button].
+enum ResolveNav {
+    static let home = 12, nextMain = 13
+
+    static func press(_ n: Int) -> [Data] {
+        guard let bt = Hub.panelID("bt") else { return [] }
+        return [Hub.frame(Hub.buttonDown, [.u32(bt), .u32(UInt32(n))]), Hub.frame(Hub.buttonUp, [.u32(bt), .u32(UInt32(n))])]
+    }
+
+    static func frames(to page: [Int]) -> [Data] {
+        guard page.count == 2 else { return [] }
+        return press(home) + (0..<max(0, page[0])).flatMap { _ in press(nextMain) } + press(page[1])
+    }
+
+    /// A display line holds three labels, one per column of buttons or knobs, each centred in its third
+    /// of the 32-character line; long ones spill over (" Base Mem Reset        Cursor On"). Phrases are
+    /// split by two or more spaces. A phrase spanning two columns ("Auto Color Switch TL") is split at the
+    /// word gap that puts both parts closest to their column centres, if the right part clearly sits in
+    /// the next column. Labels that aren't plain text (Resolve's drawn section headings) are dropped.
+    static func columns(_ line: String) -> [String] {
+        let chars = Array(line), width = Double(max(32, chars.count))
+        func col(_ a: Int, _ b: Int) -> Int { min(2, Int((Double(a + b) / 2) / width * 3)) }
+        func centre(_ c: Int) -> Double { (Double(c) + 0.5) * width / 3 }
+        // phrases: (start, end) of runs separated by 2+ spaces
+        var phrases: [(Int, Int)] = [], i = 0
+        while i < chars.count {
+            guard chars[i] != " " else { i += 1; continue }
+            var j = i
+            while j < chars.count, !(chars[j] == " " && (j + 1 >= chars.count || chars[j + 1] == " ")) { j += 1 }
+            phrases.append((i, j))
+            i = j
+        }
+        var parts: [(Int, Int)] = []
+        for (a, b) in phrases {
+            var best: (Int, Double)?
+            for g in a..<b where chars[g] == " " {
+                let left = col(a, g), right = col(g + 1, b)
+                let boundary = Double(left + 1) * width / 3
+                guard right == left + 1, (Double(g + 1 + b) / 2) - boundary >= 2 else { continue }
+                let score = abs(Double(a + g) / 2 - centre(left)) + abs(Double(g + 1 + b) / 2 - centre(right))
+                if best == nil || score < best!.1 { best = (g, score) }
+            }
+            if let (g, _) = best { parts += [(a, g), (g + 1, b)] } else { parts.append((a, b)) }
+        }
+        var cols = ["", "", ""]
+        for (a, b) in parts {
+            let text = String(chars[a..<b])
+            guard text.unicodeScalars.allSatisfy({ $0.isASCII }) else { continue }
+            let c = col(a, b)
+            cols[c] += (cols[c].isEmpty ? "" : " ") + text
+        }
+        return cols
+    }
+}
+
+/// What an app sent us.
+enum AppMessage: Equatable {
+    case definition(name: String, controlsPath: String)
+    case mode(UInt32)
+    case value(UInt32, Float)
+    case panelStatesRequest
+    case displayWrite(panel: UInt32, display: UInt32, line: UInt32, text: String)  // unmanaged panels (Resolve)
+    case other(UInt32)
+}
+
+/// Accumulates bytes from one app connection and splits them into messages.
+struct HubReader {
+    private var buffer = Data()
+
+    mutating func feed(_ data: Data) -> [AppMessage] {
+        buffer.append(data)
+        var out: [AppMessage] = []
+        while buffer.count >= 4 {
+            let len = Int(u32(buffer, 0))
+            guard len < 1 << 20 else { buffer.removeAll(); break }  // garbage: drop rather than grow forever
+            guard buffer.count >= 4 + len else { break }
+            let p = Data(buffer[buffer.startIndex + 4 ..< buffer.startIndex + 4 + len])
+            buffer = Data(buffer.dropFirst(4 + len))
+            out += Self.parse(p)
+        }
+        return out
+    }
+
+    private func u32(_ d: Data, _ at: Int) -> UInt32 { Self.u32(d, at) }
+    static func u32(_ d: Data, _ at: Int) -> UInt32 {
+        let s = d.startIndex + at
+        return UInt32(d[s]) << 24 | UInt32(d[s + 1]) << 16 | UInt32(d[s + 2]) << 8 | UInt32(d[s + 3])
+    }
+
+    /// One frame can hold several commands back to back (Resolve sends its display lines that way).
+    /// Commands carry no length, so an unknown one ends the frame.
+    static func parse(_ p: Data) -> [AppMessage] {
+        var at = 0, out: [AppMessage] = []
+        func int() -> UInt32? {
+            guard at + 4 <= p.count else { return nil }
+            defer { at += 4 }
+            return u32(p, at)
+        }
+        func string() -> String? {
+            guard let n = int().map(Int.init), at + n <= p.count else { return nil }
+            defer { at += n }
+            return String(decoding: p[p.startIndex + at ..< p.startIndex + at + n], as: UTF8.self)
+        }
+        while let cmd = int() {
+            switch cmd {
+            case Hub.applicationDefinition:
+                guard let name = string(), let path = string(), string() != nil else { return out }
+                out.append(.definition(name: name, controlsPath: path))
+            case Hub.modeValue:
+                guard let id = int() else { return out }
+                out.append(.mode(id))
+            case Hub.parameterValue:
+                guard let id = int(), let v = int(), int() != nil else { return out }
+                out.append(.value(id, Float(bitPattern: v)))
+            case Hub.panelConnectionStatesRequest:
+                out.append(.panelStatesRequest)
+            case Hub.displayWrite:
+                guard let panel = int(), let display = int(), let line = int(), int() != nil, let text = string() else { return out }
+                out.append(.displayWrite(panel: panel, display: display, line: line, text: text))
+            default:
+                out.append(.other(cmd))
+                return out
+            }
+        }
+        return out
+    }
+}
+
+// MARK: - App controls file (controls.xml)
+
+struct AppControls {
+    struct Parameter { var name: String; var min: Double; var max: Double; var step: Double }
+    struct Binding: Equatable { var name: String; var members: [UInt32] }  // ball sets: X, Y, Z (ring)
+    var parameters: [UInt32: Parameter] = [:]
+    var actions: [UInt32: String] = [:]
+    var modes: [UInt32: String] = [:]
+    var menus: [UInt32: String] = [:]
+    var bindings: [Binding] = []
+
+    static func load(folder: String) -> AppControls? {
+        guard let data = FileManager.default.contents(atPath: folder + "/controls.xml") else { return nil }
+        return parse(data)
+    }
+
+    static func parse(_ data: Data) -> AppControls {
+        let d = Delegate()
+        let p = XMLParser(data: data)
+        p.delegate = d
+        p.parse()
+        return d.result
+    }
+
+    private final class Delegate: NSObject, XMLParserDelegate {
+        var result = AppControls()
+        var kind = "", id: UInt32 = 0, field = "", text = ""
+        var values: [String: String] = [:]
+        var binding: Binding?
+
+        func parser(_ p: XMLParser, didStartElement e: String, namespaceURI: String?, qualifiedName: String?, attributes a: [String: String] = [:]) {
+            if ["Parameter", "Action", "Mode", "Menu"].contains(e), let s = a["id"], let v = UInt32(hex: s) {
+                kind = e; id = v; values = [:]
+            } else if e == "Binding" {
+                binding = Binding(name: a["name"] ?? "Binding", members: [])
+            } else if e == "Member", let s = a["id"], let v = UInt32(hex: s) {
+                binding?.members.append(v)
+            }
+            text = ""
+        }
+        func parser(_ p: XMLParser, foundCharacters s: String) { text += s }
+        func parser(_ p: XMLParser, didEndElement e: String, namespaceURI: String?, qualifiedName: String?) {
+            if e == "Binding", let b = binding { result.bindings.append(b); binding = nil; return }
+            let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !kind.isEmpty, ["Name", "MinValue", "MaxValue", "StepSize"].contains(e), values[e] == nil { values[e] = t }
+            guard e == kind else { return }
+            let name = values["Name"] ?? String(format: "0x%08X", id)
+            switch kind {
+            case "Parameter":
+                result.parameters[id] = .init(name: name, min: Double(values["MinValue"] ?? "") ?? 0,
+                                              max: Double(values["MaxValue"] ?? "") ?? 1,
+                                              step: Double(values["StepSize"] ?? "") ?? 0.001)
+            case "Action": result.actions[id] = name
+            case "Mode": result.modes[id] = name
+            case "Menu": result.menus[id] = name
+            default: break
+            }
+            kind = ""
+        }
+    }
+}
+
+extension UInt32 {
+    init?(hex: String) {
+        let s = hex.lowercased().hasPrefix("0x") ? String(hex.dropFirst(2)) : hex
+        self.init(s, radix: 16)
+    }
+}
+
+// MARK: - Profiles
+
+/// What one control does. Stored in JSON as {"type": "parameter", "id": "0x00033002", ...}.
+struct Assignment: Codable, Equatable {
+    enum Kind: String, Codable { case parameter, reset, resetBall, resetRing, action, menu, mode, shift, fine, element }
+    var type: Kind
+    var id: String?             // hex Tangent ID for parameter/reset/action/menu/mode
+    var ball: Int?              // resetBall / resetRing: resets what ball n (X, Y) or ring n is assigned to
+    var panel: String?          // element: "tk", "mf", "kb" or "bt" (Element panel the control belongs to)
+    var number: Int?            // element: button or encoder number on that panel
+    var page: [Int]?            // element on a Resolve page: [main page index, page button]; switched to first
+    var sensitivity: Double?    // multiplies the movement, default 1
+    var invert: Bool?
+    var acceleration: Double?   // 0 = steady; up to 3: fast moves count for more (counts ^ (1 + acceleration))
+    var name: String?           // label only, for humans reading the file
+
+    var tangentID: UInt32? { id.flatMap { UInt32(hex: $0) } }
+}
+
+struct Layout: Codable, Equatable {
+    var controls: [String: Assignment] = [:]
+    var shift: [String: Assignment]? = nil   // used while a "shift" button is held
+}
+
+struct Profile: Codable, Equatable {
+    var app: String                         // Tangent application name (ApplicationDefinition)
+    var layouts: [String: Layout]           // key: mode ID ("0x00010001") or "default"
+    /// Feel multipliers (Feel window), 1 = default. Step 2 adds acceleration curves.
+    var ballXSpeed: Double? = nil, ballYSpeed: Double? = nil, ringSpeed: Double? = nil, knobSpeed: Double? = nil
+    /// Preset name; it's the file name on disk, so it isn't stored inside the file.
+    var name: String? = nil
+
+    static let defaultLayout = "default"
+
+    /// What a control does in one layout and layer, without falling back (for editing).
+    func assignment(_ key: String, layout: String, shift: Bool) -> Assignment? {
+        shift ? layouts[layout]?.shift?[key] : layouts[layout]?.controls[key]
+    }
+
+    /// Set or clear (nil) what a control does. A new mode layout starts as a copy of the default one,
+    /// because the bridge uses a mode's layout instead of the default, not on top of it.
+    mutating func assign(_ a: Assignment?, to key: String, layout: String, shift: Bool) {
+        var l = layouts[layout] ?? layouts[Self.defaultLayout] ?? Layout()
+        if shift {
+            var sh = l.shift ?? [:]
+            sh[key] = a
+            l.shift = sh.isEmpty ? nil : sh
+        } else {
+            l.controls[key] = a
+        }
+        layouts[layout] = l
+    }
+
+    /// Put a colour wheel (an app binding: X, Y, level) on a ball, keeping each control's sensitivity
+    /// and invert. withRing also puts the level on that ball's ring.
+    mutating func assignWheel(_ b: AppControls.Binding, ball: Int, withRing: Bool, layout: String, shift: Bool,
+                              names: [UInt32: AppControls.Parameter]) {
+        var targets: [(Control, Int)] = [(.ballX(ball), 0), (.ballY(ball), 1)]
+        if withRing { targets.append((.ring(ball), 2)) }
+        for (c, n) in targets where n < b.members.count {
+            var a = assignment(c.key, layout: layout, shift: shift) ?? Assignment(type: .parameter)
+            a.type = .parameter
+            a.id = String(format: "0x%08X", b.members[n])
+            a.name = names[b.members[n]]?.name
+            assign(a, to: c.key, layout: layout, shift: shift)
+        }
+    }
+
+    func layout(mode: UInt32?) -> Layout? {
+        if let m = mode, let l = layouts[String(format: "0x%08X", m)] ?? layouts[String(format: "0x%08x", m)] { return l }
+        return layouts["default"]
+    }
+}
+
+// MARK: - Mapping engine
+
+/// Turns panel events into Hub messages for one app, given its profile, mode and controls file.
+struct Mapper {
+    var shiftHeld = 0     // count of held shift buttons
+    var fineHeld = 0
+    static let fineFactor = 0.25
+
+    /// Acceleration curve: a report with more movement (a faster turn) counts for more than its size, while a
+    /// slow move (1 count a report) keeps the plain sensitivity. So: low sensitivity for precision, high acceleration for speed.
+    static func boost(_ counts: Double, _ acceleration: Double?) -> Double {
+        guard let a = acceleration, a > 0 else { return 1 }
+        return pow(max(1, abs(counts)), a)
+    }
+    /// Turning a ring nudges its ball's sensor: ignore that ball for this long after the ring moves.
+    static let ringGuard: TimeInterval = 0.25
+    private var lastRingMove: [Int: Date] = [:]
+    /// Element encoders: fractions not sent yet, per panel/encoder. Real panels only send whole counts,
+    /// and Resolve ignores fractions.
+    private var elementRemainder: [String: Double] = [:]
+    /// Resolve page the Bt is on, as far as we know ([main page, page button]); nil = unknown.
+    private var resolvePage: [Int]?
+
+    /// Before an action that lives on a Resolve page, switch to that page unless it's already there.
+    /// A plain Bt button (no page) may change pages behind our back, so the page becomes unknown.
+    private mutating func pageSwitch(for a: Assignment) -> [Data] {
+        guard let page = a.page else {
+            if a.panel == "bt" { resolvePage = nil }
+            return []
+        }
+        guard page != resolvePage else { return [] }
+        resolvePage = page
+        return ResolveNav.frames(to: page)
+    }
+
+    /// Balls: fraction of the parameter's range per Micro ball count. Livegrade treats a ball's Hue
+    /// (0 to 360) as left/right and Saturation (0 to 1) as up/down; scaled by range both feel the same.
+    /// Tuned by Thomas in Livegrade, 2026-12-01: 0.062 per count on Hue felt right.
+    static let ballRangeUnit = 0.062 / 360
+    /// Rings and knobs: parameter step sizes per panel count (Thomas's tuning: rings 5 x 0.24).
+    static let ringBase = 1.2, knobBase = 0.25
+
+    mutating func handle(_ event: PanelEvent, profile: Profile, mode: UInt32?, controls: AppControls?, now: Date = Date()) -> [Data] {
+        guard let layout = profile.layout(mode: mode) else { return [] }
+        func assignment(_ c: Control) -> Assignment? {
+            if shiftHeld > 0, let a = layout.shift?[c.key] { return a }
+            return layout.controls[c.key]
+        }
+        switch event {
+        case .button(let i, let pressed):
+            // shift/fine look at the normal layer so releasing works even while shifted
+            if let a = layout.controls[Control.button(i).key], a.type == .shift || a.type == .fine {
+                if a.type == .shift { shiftHeld = max(0, shiftHeld + (pressed ? 1 : -1)) }
+                else { fineHeld = max(0, fineHeld + (pressed ? 1 : -1)) }
+                return []
+            }
+            guard let a = assignment(.button(i)) else { return [] }
+            if a.type == .element {
+                if a.number == nil, a.page != nil { return pressed ? pageSwitch(for: a) : [] }  // "Open page"
+                guard let p = a.panel.flatMap(Hub.panelID), let n = a.number else { return [] }
+                return (pressed ? pageSwitch(for: a) : []) + [Hub.frame(pressed ? Hub.buttonDown : Hub.buttonUp, [.u32(p), .u32(UInt32(n))])]
+            }
+            if a.type == .resetBall || a.type == .resetRing, pressed, let b = a.ball {
+                let targets: [Control] = a.type == .resetBall ? [.ballX(b), .ballY(b)] : [.ring(b)]
+                return targets.compactMap { assignment($0)?.tangentID }.map { Hub.frame(Hub.parameterReset, [.u32($0)]) }
+            }
+            guard let id = a.tangentID else { return [] }
+            switch a.type {
+            case .action: return [Hub.frame(pressed ? Hub.actionOn : Hub.actionOff, [.u32(id)])]
+            case .reset where pressed: return [Hub.frame(Hub.parameterReset, [.u32(id)])]
+            case .mode where pressed: return [Hub.frame(Hub.modeChange, [.u32(id)])]
+            case .menu where pressed: return [Hub.frame(Hub.menuChange, [.u32(id), .i32(1)])]
+            default: return []
+            }
+        case .move(let c, let amount):
+            switch c {
+            case .ring(let b): lastRingMove[b] = now
+            case .ballX(let b), .ballY(let b):
+                if let t = lastRingMove[b], now.timeIntervalSince(t) < Self.ringGuard { return [] }
+            default: break
+            }
+            guard let a = assignment(c) else { return [] }
+            let sign: Double = a.invert == true ? -1 : 1
+            let fine = fineHeld > 0 ? Self.fineFactor : 1
+            if a.type == .element {
+                // Element encoders take whole counts. Balls: Micro counts match the Ripple's. Rings: the Micro
+                // gives ~300 counts a turn, the Ripple several times more, so x8. Knobs: 4096 a turn, so / 4.
+                // shortcut: ring x8 and knob / 4 are first guesses from one Ripple recording; tune in Resolve.
+                guard let p = a.panel.flatMap(Hub.panelID), let n = a.number else { return [] }
+                let speed: Double
+                switch c {
+                case .ballX: speed = profile.ballXSpeed ?? 1
+                case .ballY: speed = profile.ballYSpeed ?? 1
+                case .ring: speed = 8 * (profile.ringSpeed ?? 1)
+                case .knob: speed = (profile.knobSpeed ?? 1) / Double(PanelReport.knobStep) / 4  // raw: 360 per Micro count
+                case .button: return []
+                }
+                let key = "\(p)/\(n)"
+                var counts = Double(amount)
+                if case .knob = c { counts /= Double(PanelReport.knobStep) }  // knobs report raw units
+                let total = (elementRemainder[key] ?? 0)
+                    + Double(amount) * speed * (a.sensitivity ?? 1) * Self.boost(counts, a.acceleration) * sign * fine
+                let whole = total.rounded(.towardZero)
+                elementRemainder[key] = total - whole
+                return whole == 0 ? [] : pageSwitch(for: a) + [Hub.frame(Hub.encoderChange, [.u32(p), .u32(UInt32(n)), .f32(Float(whole))])]
+            }
+            guard let id = a.tangentID else { return [] }
+            switch a.type {
+            case .parameter:
+                let step = controls?.parameters[id]?.step ?? 0.001
+                let base: Double
+                let units: Double
+                switch c {
+                case .ballX, .ballY:
+                    let range = controls?.parameters[id].map { $0.max - $0.min } ?? 1
+                    let axis = { if case .ballX = c { return profile.ballXSpeed ?? 1 } else { return profile.ballYSpeed ?? 1 } }()
+                    let inc = Double(amount) * range * Self.ballRangeUnit * axis * (a.sensitivity ?? 1)
+                        * Self.boost(Double(amount), a.acceleration) * sign * fine
+                    return [Hub.frame(Hub.parameterChange, [.u32(id), .f32(Float(inc))])]
+                case .ring: base = Self.ringBase * (profile.ringSpeed ?? 1); units = Double(amount)
+                case .knob: base = Self.knobBase * (profile.knobSpeed ?? 1); units = Double(amount) / Double(PanelReport.knobStep)
+                case .button: return []
+                }
+                let inc = units * step * base * (a.sensitivity ?? 1) * Self.boost(units, a.acceleration) * sign * fine
+                return inc == 0 ? [] : [Hub.frame(Hub.parameterChange, [.u32(id), .f32(Float(inc))])]
+            case .menu:
+                // shortcut: one menu step per knob step, no accumulation of fractions yet
+                let steps = Int32(Double(amount) / Double(PanelReport.knobStep) * sign)
+                return steps == 0 ? [] : [Hub.frame(Hub.menuChange, [.u32(id), .i32(steps)])]
+            default: return []
+            }
+        }
+    }
+}
+
+extension AppControls {
+    /// Ready-made sets for all three balls and rings, offered when the app has those wheels.
+    static let comboNames: [(title: String, wheels: [String])] = [
+        ("Lift / Gamma / Gain", ["Lift", "Gamma", "Gain"]),
+        ("CDL: Offset / Power / Slope", ["CDL Offset", "CDL Power", "CDL Slope"]),
+    ]
+
+    var combos: [(title: String, wheels: [Binding])] {
+        Self.comboNames.compactMap { title, names in
+            let found = names.compactMap { n in bindings.first { $0.name == n } }
+            return found.count == names.count ? (title, found) : nil
+        }
+    }
+
+    /// Wheels a ball can take: bindings with at least an X and a Y.
+    var wheels: [Binding] { bindings.filter { $0.members.count >= 2 } }
+}

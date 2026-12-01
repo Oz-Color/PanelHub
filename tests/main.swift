@@ -1,0 +1,222 @@
+import Foundation
+
+// Run by build.sh before every build. Uses bytes captured from the real panel and from Livegrade.
+var failures = 0
+func check(_ ok: Bool, _ what: String, line: Int = #line) {
+    if !ok { failures += 1; print("FAIL line \(line): \(what)") }
+}
+func hex(_ s: String) -> [UInt8] {
+    var out: [UInt8] = []; var i = s.startIndex
+    while i < s.endIndex { let j = s.index(i, offsetBy: 2); out.append(UInt8(s[i..<j], radix: 16)!); i = j }
+    return out
+}
+func cmdAndFields(_ d: Data) -> (UInt32, [UInt32]) {
+    let b = [UInt8](d)
+    let words = stride(from: 4, to: b.count, by: 4).map { UInt32(b[$0]) << 24 | UInt32(b[$0+1]) << 16 | UInt32(b[$0+2]) << 8 | UInt32(b[$0+3]) }
+    return (words[0], Array(words.dropFirst()))
+}
+
+// Panel reports
+var buttons: UInt64 = 0
+check(PanelReport.decode(hex("020010000000000000"), buttons: &buttons) == [.button(12, pressed: true)], "button press")
+check(PanelReport.decode(hex("020000000000000000"), buttons: &buttons) == [.button(12, pressed: false)], "button release")
+let ball = hex("0500c0ffff" + String(repeating: "00", count: 32))      // captured: left ball raw X -16384
+check(PanelReport.decode(ball, buttons: &buttons) == [.move(.ballX(0), 4)], "ball X, inverted")
+let ring = hex("05" + String(repeating: "00", count: 8) + "00100000" + String(repeating: "00", count: 24))
+check(PanelReport.decode(ring, buttons: &buttons) == [.move(.ring(0), 1)], "ring not inverted")
+let knob = hex("0620c2ffff" + String(repeating: "00", count: 60))      // captured: knob 0 raw -15840
+check(PanelReport.decode(knob, buttons: &buttons) == [.move(.knob(0), -15840)], "knob raw")
+
+// Control keys
+for c in [Control.button(3), .knob(11), .ballX(2), .ballY(0), .ring(1)] { check(Control(key: c.key) == c, "key \(c.key)") }
+
+// Hub framing
+let hello = Hub.hello()
+check(Array(hello.prefix(8)) == [0, 0, 0, 0x2C, 0, 0, 0, 1], "InitiateComms length + command")
+var reader = HubReader()
+let appDef = Data(hex("00000039") + hex("00000081000000094c6976656772616465") + hex("00000020") + Array("/Applications/Livegrade.app/defs".utf8) + hex("00000000"))
+let mode = Data(hex("000000080000008500010001"))
+// split in odd places to check buffering
+let msgs = reader.feed(appDef.prefix(10)) + reader.feed(appDef.dropFirst(10) + mode.prefix(3)) + reader.feed(mode.dropFirst(3))
+check(msgs == [.definition(name: "Livegrade", controlsPath: "/Applications/Livegrade.app/defs"), .mode(0x00010001)], "reader: \(msgs)")
+check(reader.feed(Data(hex("00000004000000a5"))) == [.panelStatesRequest], "0xA5")
+
+// controls.xml
+let xml = """
+<TangentWave><Modes><Mode id="0x00010001"><Name>CDL</Name></Mode></Modes><Controls><Group name="CDL">
+<Parameter id="0x00033001"><Name>Offset Level</Name><Name9>Offs L</Name9><MinValue>-0.5</MinValue><MaxValue>0.5</MaxValue><StepSize>0.0001</StepSize></Parameter>
+<Action id="0x200c0500"><Name>Stop</Name></Action></Group></Controls></TangentWave>
+"""
+let controls = AppControls.parse(Data(xml.utf8))
+check(controls.parameters[0x00033001]?.step == 0.0001 && controls.parameters[0x00033001]?.name == "Offset Level", "parameter")
+check(controls.actions[0x200c0500] == "Stop" && controls.modes[0x00010001] == "CDL", "action + mode")
+
+// Mapper
+let profile = Profile(app: "Livegrade", layouts: ["default": Layout(controls: [
+    "ring 0": Assignment(type: .parameter, id: "0x00033001"),
+    "knob 0": Assignment(type: .parameter, id: "0x00033001", sensitivity: 2, invert: true),
+    "button 51": Assignment(type: .action, id: "0x200c0500"),
+    "button 24": Assignment(type: .shift), "button 25": Assignment(type: .fine),
+], shift: ["ring 0": Assignment(type: .reset, id: "0x00033001")])])
+var m = Mapper()
+var out = m.handle(.move(.ring(0), 3), profile: profile, mode: nil, controls: controls)
+var (cmd, f) = cmdAndFields(out[0])
+check(cmd == Hub.parameterChange && f[0] == 0x00033001 && abs(Float(bitPattern: f[1]) - Float(3 * 0.0001 * Mapper.ringBase)) < 1e-7, "ring -> ParameterChange")
+out = m.handle(.move(.knob(0), 360 * 4), profile: profile, mode: nil, controls: controls)
+(cmd, f) = cmdAndFields(out[0])
+check(abs(Float(bitPattern: f[1]) - Float(-4 * 0.0001 * Mapper.knobBase * 2)) < 1e-7, "knob sensitivity + invert")
+_ = m.handle(.button(25, pressed: true), profile: profile, mode: nil, controls: controls)
+out = m.handle(.move(.ring(0), 4), profile: profile, mode: nil, controls: controls)
+(cmd, f) = cmdAndFields(out[0])
+check(abs(Float(bitPattern: f[1]) - Float(4 * 0.0001 * Mapper.ringBase * Mapper.fineFactor)) < 1e-7, "fine")
+_ = m.handle(.button(25, pressed: false), profile: profile, mode: nil, controls: controls)
+check(cmdAndFields(m.handle(.button(51, pressed: true), profile: profile, mode: nil, controls: controls)[0]).0 == Hub.actionOn, "action on")
+check(cmdAndFields(m.handle(.button(51, pressed: false), profile: profile, mode: nil, controls: controls)[0]).0 == Hub.actionOff, "action off")
+check(m.handle(.button(24, pressed: true), profile: profile, mode: nil, controls: controls).isEmpty, "shift sends nothing")
+check(m.handle(.move(.ring(0), 1), profile: profile, mode: nil, controls: controls).isEmpty, "shifted ring: reset only on buttons")
+_ = m.handle(.button(24, pressed: false), profile: profile, mode: nil, controls: controls)
+check(!m.handle(.move(.ring(0), 1), profile: profile, mode: nil, controls: controls).isEmpty, "unshifted again")
+
+let ballProfileUnit = Profile(app: "x", layouts: ["default": Layout(controls: ["ball 0 x": Assignment(type: .parameter, id: "0x00033001")])])
+// Balls use Tangent Hub's fixed unit, not the step size
+var bmMapper = Mapper()
+let bm = bmMapper.handle(.move(.ballX(0), 2), profile: ballProfileUnit, mode: nil, controls: controls)
+check(abs(Float(bitPattern: cmdAndFields(bm[0]).1[1]) - Float(2 * 1.0 * Mapper.ballRangeUnit)) < 1e-7, "ball unit: range x count")
+
+// Separate left/right and up/down speeds
+var sp = Profile(app: "x", layouts: ["default": Layout(controls: [
+    "ball 0 x": Assignment(type: .parameter, id: "0x00033001"), "ball 0 y": Assignment(type: .parameter, id: "0x00033001")])])
+sp.ballYSpeed = 0.25
+var spm = Mapper()
+let fx = Float(bitPattern: cmdAndFields(spm.handle(.move(.ballX(0), 4), profile: sp, mode: nil, controls: controls)[0]).1[1])
+let fy = Float(bitPattern: cmdAndFields(spm.handle(.move(.ballY(0), 4), profile: sp, mode: nil, controls: controls)[0]).1[1])
+check(abs(fy - fx * 0.25) < 1e-7, "ball Y speed")
+let round = try! JSONDecoder().decode(Profile.self, from: JSONEncoder().encode(sp))
+check(round.ballYSpeed == 0.25 && round.ballXSpeed == nil, "speeds saved")
+
+// Ring guard: ball movement right after its ring moves is ignored
+var g = Mapper()
+let ballProfile = Profile(app: "x", layouts: ["default": Layout(controls: [
+    "ball 0 x": Assignment(type: .parameter, id: "0x00033002"), "ring 0": Assignment(type: .parameter, id: "0x00033001"),
+    "button 33": Assignment(type: .resetBall, ball: 0), "button 34": Assignment(type: .resetRing, ball: 0)])])
+let t0 = Date()
+_ = g.handle(.move(.ring(0), 1), profile: ballProfile, mode: nil, controls: nil, now: t0)
+check(g.handle(.move(.ballX(0), 5), profile: ballProfile, mode: nil, controls: nil, now: t0.addingTimeInterval(0.1)).isEmpty, "ball muted after ring")
+check(!g.handle(.move(.ballX(0), 5), profile: ballProfile, mode: nil, controls: nil, now: t0.addingTimeInterval(0.5)).isEmpty, "ball back after guard")
+let resets = g.handle(.button(33, pressed: true), profile: ballProfile, mode: nil, controls: nil).map { cmdAndFields($0) }
+check(resets.count == 1 && resets[0].0 == Hub.parameterReset && resets[0].1[0] == 0x00033002, "reset ball: X and Y only")
+let ringResets = g.handle(.button(34, pressed: true), profile: ballProfile, mode: nil, controls: nil).map { cmdAndFields($0) }
+check(ringResets.count == 1 && ringResets[0].1[0] == 0x00033001, "reset ring")
+check(reader.feed(Data(hex("0000001000000082000330013e80000000000000"))) == [.value(0x00033001, 0.25)], "parameter value")
+
+// Bindings and menus in controls.xml
+let xml2 = """
+<TangentWave><Controls><Group name="x"><Menu id="0x00050001"><Name>LUT</Name></Menu>
+<Binding name="CDL Offset"><Member id="0x00033002"/><Member id="0x00033003"/><Member id="0x00033001"/></Binding></Group></Controls></TangentWave>
+"""
+let c2 = AppControls.parse(Data(xml2.utf8))
+check(c2.bindings == [.init(name: "CDL Offset", members: [0x00033002, 0x00033003, 0x00033001])], "binding")
+check(c2.menus[0x00050001] == "LUT", "menu")
+
+// Editing layouts: a new mode layout copies the default, shift layer is separate
+var ed = Profile(app: "x", layouts: ["default": Layout(controls: ["knob 0": Assignment(type: .parameter, id: "0x1")])])
+ed.assign(Assignment(type: .action, id: "0x2"), to: "button 3", layout: "0x00010001", shift: false)
+check(ed.layouts["0x00010001"]?.controls["knob 0"]?.id == "0x1" && ed.layouts["0x00010001"]?.controls["button 3"]?.id == "0x2", "mode layout copies default")
+check(ed.layouts["default"]?.controls["button 3"] == nil, "default untouched")
+ed.assign(Assignment(type: .reset, id: "0x1"), to: "button 0", layout: "default", shift: true)
+check(ed.assignment("button 0", layout: "default", shift: true)?.type == .reset && ed.assignment("button 0", layout: "default", shift: false) == nil, "shift layer")
+ed.assign(nil, to: "button 0", layout: "default", shift: true)
+check(ed.layouts["default"]?.shift == nil, "empty shift layer removed")
+
+// Element panel controls (Resolve): raw encoder counts and button presses on the announced panel IDs
+var em = Mapper()
+let ep = Profile(app: "DaVinci Resolve", layouts: ["default": Layout(controls: [
+    "ring 1": Assignment(type: .element, panel: "tk", number: 5), "button 33": Assignment(type: .element, panel: "tk", number: 6)])])
+let enc = cmdAndFields(em.handle(.move(.ring(1), 3), profile: ep, mode: nil, controls: nil)[0])
+check(enc.0 == Hub.encoderChange && enc.1[0] == 0x000C0001 && enc.1[1] == 5 && Float(bitPattern: enc.1[2]) == 24, "element encoder (ring x8)")
+// knob: whole counts only, fractions carried over (360 raw = 1 Micro count = 0.25 Element count)
+let kp = Profile(app: "DaVinci Resolve", layouts: ["default": Layout(controls: ["knob 0": Assignment(type: .element, panel: "kb", number: 0)])])
+var km = Mapper()
+check(km.handle(.move(.knob(0), 360 * 3), profile: kp, mode: nil, controls: nil).isEmpty, "knob fraction held back")
+let k1 = km.handle(.move(.knob(0), 360), profile: kp, mode: nil, controls: nil)
+check(k1.count == 1 && Float(bitPattern: cmdAndFields(k1[0]).1[2]) == 1, "knob fractions add up to a whole count")
+let down = cmdAndFields(em.handle(.button(33, pressed: true), profile: ep, mode: nil, controls: nil)[0])
+check(down.0 == Hub.buttonDown && down.1 == [0x000C0001, 6], "element button down")
+check(cmdAndFields(em.handle(.button(33, pressed: false), profile: ep, mode: nil, controls: nil)[0]).0 == Hub.buttonUp, "element button up")
+check(Hub.panels.map(\.id) == [0x000C0001, 0x000D0001, 0x000E0001, 0x000F0001], "panel IDs like the real Hub")
+
+// Colour wheels and combos
+let xml3 = """
+<TangentWave><Controls><Group name="x">
+<Parameter id="0x20033002"><Name>Lift Hue</Name></Parameter>
+<Binding name="Lift"><Member id="0x20033002"/><Member id="0x20033003"/><Member id="0x20033001"/></Binding>
+<Binding name="Gamma"><Member id="0x20033012"/><Member id="0x20033013"/><Member id="0x20033011"/></Binding>
+<Binding name="Gain"><Member id="0x20033022"/><Member id="0x20033023"/><Member id="0x20033021"/></Binding>
+<Binding name="CDL Offset"><Member id="0x00033002"/><Member id="0x00033003"/><Member id="0x00033001"/></Binding>
+</Group></Controls></TangentWave>
+"""
+let c3 = AppControls.parse(Data(xml3.utf8))
+check(c3.combos.map(\.title) == ["Lift / Gamma / Gain"], "only complete combos offered: \(c3.combos.map(\.title))")
+var wp = Profile(app: "x", layouts: ["default": Layout(controls: ["ball 0 x": Assignment(type: .parameter, id: "0x1", sensitivity: 2)])])
+wp.assignWheel(c3.bindings[0], ball: 0, withRing: false, layout: "default", shift: false, names: c3.parameters)
+check(wp.assignment("ball 0 x", layout: "default", shift: false)?.id == "0x20033002"
+      && wp.assignment("ball 0 x", layout: "default", shift: false)?.sensitivity == 2
+      && wp.assignment("ball 0 x", layout: "default", shift: false)?.name == "Lift Hue", "wheel X keeps sensitivity")
+check(wp.assignment("ball 0 y", layout: "default", shift: false)?.id == "0x20033003", "wheel Y")
+check(wp.assignment("ring 0", layout: "default", shift: false) == nil, "ring untouched without withRing")
+for (b, w) in c3.combos[0].wheels.enumerated() { wp.assignWheel(w, ball: b, withRing: true, layout: "default", shift: false, names: c3.parameters) }
+check(wp.assignment("ring 2", layout: "default", shift: false)?.id == "0x20033021", "combo sets rings")
+
+// Resolve packs several display lines into one frame (bytes from the Ripple recording)
+var dr = HubReader()
+let line0 = "000000a1000c0001000000000000000000000000000000" + "20" + String(repeating: "20", count: 32)
+let line2 = "000000a1000c000100000000000000020000000000000005" + "4461566e63"
+let lines = dr.feed(Data(hex(String(format: "%08x", (line0.count + line2.count) / 2) + line0 + line2)))
+check(lines == [.displayWrite(panel: 0x000C0001, display: 0, line: 0, text: String(repeating: " ", count: 32)),
+                .displayWrite(panel: 0x000C0001, display: 0, line: 2, text: "DaVnc")], "several commands per frame: \(lines)")
+
+// Acceleration: steady by default, faster moves count for more
+check(Mapper.boost(9, nil) == 1 && Mapper.boost(9, 0.5) == 3 && Mapper.boost(0.2, 1) == 1 && Mapper.boost(1, 2) == 1 && Mapper.boost(5, 2) == 25, "acceleration curve")
+var am = Mapper()
+var ap = Profile(app: "DaVinci Resolve", layouts: ["default": Layout(controls: ["ring 2": Assignment(type: .element, panel: "mf", number: 2)])])
+ap.layouts["default"]?.controls["ring 2"]?.acceleration = 1
+let fast = Float(bitPattern: cmdAndFields(am.handle(.move(.ring(2), 4), profile: ap, mode: nil, controls: nil)[0]).1[2])
+check(fast == 4 * 8 * 4, "accelerated element encoder")
+
+// Resolve pages: labels split into columns, and switching to an action's page before sending it
+for (line, want) in [("  Sizing    Primary      Log    ", ["Sizing", "Primary", "Log"]),
+                     ("   Node    Primary Adj          ", ["Node", "Primary Adj", ""]),
+                     ("Base Mem  Auto Color Switch TL  ", ["Base Mem", "Auto Color", "Switch TL"]),
+                     ("Base Mem Reset        Cursor On ", ["Base Mem Reset", "", "Cursor On"]),
+                     ("Saturation    Hue  Master Offset", ["Saturation", "Hue", "Master Offset"]),
+                     ("  \u{FFFD}\u{FFFD}\u{FFFD}     Lum Lift            ", ["", "Lum Lift", ""])] {
+    check(ResolveNav.columns(line) == want, "columns of '\(line)': \(ResolveNav.columns(line))")
+}
+var pm = Mapper()
+let pp = Profile(app: "DaVinci Resolve", layouts: ["default": Layout(controls: [
+    "knob 9": Assignment(type: .element, panel: "kb", number: 6, page: [0, 1]), "button 26": Assignment(type: .element, panel: "bt", number: 0)])])
+let first = pm.handle(.move(.knob(9), 360 * 8), profile: pp, mode: nil, controls: nil).map { cmdAndFields($0) }
+check(first.map(\.0) == [Hub.buttonDown, Hub.buttonUp, Hub.buttonDown, Hub.buttonUp, Hub.encoderChange]
+      && first[0].1[1] == 12 && first[2].1[1] == 1, "switch to page [0, 1], then the knob: \(first.map { $0.1 })")
+check(pm.handle(.move(.knob(9), 360 * 8), profile: pp, mode: nil, controls: nil).count == 1, "already on the page: knob only")
+_ = pm.handle(.button(26, pressed: true), profile: pp, mode: nil, controls: nil)  // a plain Bt press: page unknown again
+check(pm.handle(.move(.knob(9), 360 * 8), profile: pp, mode: nil, controls: nil).count == 5, "page switched again after a Bt press")
+
+// "Open page" = just the page switch
+var om = Mapper()
+let op = Profile(app: "DaVinci Resolve", layouts: ["default": Layout(controls: ["button 27": Assignment(type: .element, panel: "bt", page: [1, 2])])])
+let opened = om.handle(.button(27, pressed: true), profile: op, mode: nil, controls: nil).map { cmdAndFields($0).1[1] }
+check(opened == [12, 12, 13, 13, 2, 2], "open page [1, 2]: home, next main page, page button: \(opened)")
+check(om.handle(.button(27, pressed: false), profile: op, mode: nil, controls: nil).isEmpty, "open page release sends nothing")
+
+// Starter profile parses and names real controls
+let starterURL = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)  // build.sh runs from the project root
+    .appendingPathComponent("Resources/Profiles/Livegrade.json")
+if let d = try? Data(contentsOf: starterURL), let p = try? JSONDecoder().decode(Profile.self, from: d) {
+    let keys = p.layouts["default"]?.controls.keys ?? [:].keys
+    check(keys.allSatisfy { Control(key: $0) != nil }, "starter keys valid")
+    check(p.layouts["default"]?.controls.values.allSatisfy { $0.type == .shift || $0.type == .fine || $0.ball != nil || $0.tangentID != nil || $0.number != nil } == true, "starter IDs")
+} else { check(false, "starter profile at \(starterURL.path)") }
+
+if failures > 0 { print("\(failures) test(s) failed"); exit(1) }
+print("tests ok")
