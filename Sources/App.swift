@@ -23,10 +23,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var activeLink: AppLink?
     private var statusItem: NSStatusItem!
     private var paused = UserDefaults.standard.bool(forKey: "paused") {
-        didSet { UserDefaults.standard.set(paused, forKey: "paused"); update() }
+        didSet {
+            UserDefaults.standard.set(paused, forKey: "paused")
+            panel.active = !paused  // paused: the panel sleeps (backlight and LEDs off) until resumed
+            update()
+        }
     }
 
     func applicationDidFinishLaunching(_ n: Notification) {
+        panel.active = !paused  // a pause survives a relaunch: leave the panel asleep
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         let menu = NSMenu()
         menu.delegate = self
@@ -218,8 +223,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func statusLines() -> [String] {
-        var lines = [panel.connected ? "Micro Color Panel connected" : "No Micro Color Panel"]
-        if paused { lines.append("Paused: Tangent Hub has the panels") }
+        var lines = [paused ? "Paused: panel asleep" : panel.connected ? "Micro Color Panel connected" : "No Micro Color Panel"]
+        if paused { lines.append("Tangent Hub has the Tangent apps") }
         else if hub.running {
             if let l = activeLink {
                 let mode = l.mode.flatMap { l.controls?.modes[$0] }
@@ -314,10 +319,10 @@ struct MenuHeader: View {
     let battery: (charging: Bool, level: Int)?
     let togglePause: () -> Void
 
-    private var dot: Color { !panel ? .gray : paused ? .orange : app != nil ? .green : .white }
+    private var dot: Color { paused ? .orange : !panel ? .gray : app != nil ? .green : .white }
     private var status: String {
+        if paused { return "Paused: panel asleep" }  // asleep = released, so it also reads as not connected
         if !panel { return "No Micro Color Panel" }
-        if paused { return "Paused: Tangent Hub has the panels" }
         return app == nil ? "Panel ready, waiting for an app" : "Micro Color Panel"
     }
 
@@ -332,7 +337,7 @@ struct MenuHeader: View {
                 }
                 .buttonStyle(.plain)
                 .focusable(false)  // not highlighted when the menu opens
-                .help(paused ? "Resume: take the panel back from Tangent Hub" : "Pause: give the panel back to Tangent Hub")
+                .help(paused ? "Resume: wake the panel and take it back from Tangent Hub" : "Pause: put the panel to sleep and give Tangent apps back to Tangent Hub")
             }
             if let app, !paused, panel {
                 Text([app, mode, preset.map { "\($0) preset" }].compactMap { $0 }.joined(separator: "  ·  "))

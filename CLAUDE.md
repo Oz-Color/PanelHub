@@ -135,6 +135,7 @@ Order: keyboard shortcuts, then LEDs, then on-screen overlay, then Silverstack X
 - Keyboard Shift shows the Shift layer only when pressed alone (Cmd+Shift+M or Cmd+Shift+4 used to blank the drawing).
 - Resolve balls show and pick Lift / Gamma / Gain (Tk encoders 3w, 3w + 1). The app's icon sits left of the App menu.
 - Double-click a slider row (slider or value) resets it to its default (resetOnDoubleClick in MapperWindow.swift).
+- Pause puts the panel to sleep: Panel.active = false releases it (backlight 0, LEDs off, its 60 s timer runs out); resume grabs it again. Kept across relaunch. While paused, touch-to-select in Mapping does nothing.
 - Label per preset: Profile.label (off = no label for that app) and labelBallsRings (off = knobs and buttons only), toggles in the settings popover; the menu bar toggle is the global switch.
 
 ## Updates and releases
