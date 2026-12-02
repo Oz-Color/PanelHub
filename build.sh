@@ -38,7 +38,7 @@ lipo -create build/PanelHub-arm64 build/PanelHub-x86_64 -output "$APP/Contents/M
 lipo -create build/TangentHub-arm64 build/TangentHub-x86_64 -output "$APP/Contents/MacOS/TangentHub"
 cp Info.plist "$APP/Contents/Info.plist"
 cp -R Resources/Profiles "$APP/Contents/Resources/"
-cp Resources/AppIcon.icns Resources/OzColor-*.png "$APP/Contents/Resources/"
+cp Resources/AppIcon.icns Resources/OzColor-*.png "Resources/Resolve pages.json" "$APP/Contents/Resources/"
 # Signing identity: SIGN_ID if set, else Developer ID Application, else Apple Development, else ad hoc.
 SIGN_ID="${SIGN_ID:-$(security find-identity -v -p codesigning | grep -m1 -o '"Developer ID Application: [^"]*"' | tr -d '"' || true)}"
 SIGN_ID="${SIGN_ID:-$(security find-identity -v -p codesigning | grep -m1 -o '"Apple Development: [^"]*"' | tr -d '"' || true)}"

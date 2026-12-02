@@ -13,17 +13,12 @@ struct ResolveCatalog: Codable {
     }
     var pages: [Page] = []
 
-    static var file: URL { PresetStore.folder.deletingLastPathComponent().appendingPathComponent("Resolve pages.json") }
-
+    /// Shipped inside the app (learned from Resolve 1 Dec 2026), the same for everyone.
     static func load() -> ResolveCatalog? {
-        (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode(ResolveCatalog.self, from: $0) }
+        Bundle.main.url(forResource: "Resolve pages", withExtension: "json")
+            .flatMap { try? Data(contentsOf: $0) }.flatMap { try? JSONDecoder().decode(ResolveCatalog.self, from: $0) }
     }
 
-    func save() {
-        let enc = JSONEncoder()
-        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
-        try? enc.encode(self).write(to: Self.file, options: .atomic)
-    }
 }
 
 /// Something you can put on a control in Resolve, by name. The bridge switches to `page` first.
@@ -70,48 +65,5 @@ struct ResolveAction {
             }
         }
         return out
-    }
-}
-
-/// Walks Resolve's pages: home, each main page, each page button, reading the Kb and Bt displays.
-/// Only presses Home, Next main page and the main pages' own buttons (which open pages), so the grade
-/// isn't touched. Takes about half a second per press.
-enum ResolveLearner {
-    static func run(_ link: AppLink, progress: @escaping (String) -> Void, done: @escaping (ResolveCatalog?) -> Void) {
-        Task { @MainActor in
-            let bt = Hub.panelID("bt")!, kb = Hub.panelID("kb")!
-            func lines(_ panel: UInt32) -> [String] { (1...4).map { link.displays["\(panel) 0 \($0)"] ?? "" } }
-            func press(_ n: Int) async {
-                for f in ResolveNav.press(n) { link.send(f) }
-                try? await Task.sleep(nanoseconds: 500_000_000)  // let Resolve redraw its displays
-            }
-
-            await press(ResolveNav.home)
-            var mains: [[String]] = []
-            for _ in 0..<6 {  // main pages until they repeat
-                let l = lines(bt).flatMap(ResolveNav.columns)
-                if l.allSatisfy(\.isEmpty) || mains.contains(l) { break }
-                mains.append(l)
-                await press(ResolveNav.nextMain)
-            }
-            guard mains.first?.contains("Primary") == true else {
-                progress("Resolve didn't show its main page")
-                return done(nil)
-            }
-            var catalog = ResolveCatalog()
-            for (m, main) in mains.enumerated() {
-                for (slot, name) in main.enumerated() where !name.isEmpty {
-                    progress("Reading \(name)…")
-                    await press(ResolveNav.home)
-                    for _ in 0..<m { await press(ResolveNav.nextMain) }
-                    await press(slot)
-                    catalog.pages.append(.init(name: name, path: [m, slot], knobLines: lines(kb), buttonLines: lines(bt)))
-                }
-            }
-            await press(ResolveNav.home)
-            catalog.save()
-            progress("Learned \(catalog.pages.count) pages")
-            done(catalog)
-        }
     }
 }

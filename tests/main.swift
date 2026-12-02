@@ -291,6 +291,15 @@ mm.menuPresses = []
 _ = mm.handle(.button(22, pressed: false), profile: mp, mode: nil, controls: nil)
 check(mm.menuPresses.isEmpty, "menu command: nothing on release")
 
+// Fine speed per preset
+var fineProfile = ledProfile
+fineProfile.fineSpeed = 0.1
+fineProfile.layouts["default"]?.controls["ring 0"] = Assignment(type: .parameter, id: "0x00033001")
+var fineMapper = Mapper()
+_ = fineMapper.handle(.button(25, pressed: true), profile: fineProfile, mode: nil, controls: controls)  // toggle on
+let fineMsg = fineMapper.handle(.move(.ring(0), 10), profile: fineProfile, mode: nil, controls: controls)
+check(abs(Float(bitPattern: cmdAndFields(fineMsg[0]).1[1]) - Float(10 * 0.0001 * Mapper.ringBase * 0.1)) < 1e-7, "fine uses the preset's speed")
+
 // Starter profile parses and names real controls
 let starterURL = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)  // build.sh runs from the project root
     .appendingPathComponent("Resources/Profiles/Livegrade.json")

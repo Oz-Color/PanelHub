@@ -1,0 +1,308 @@
+{
+  "pages" : [
+    {
+      "buttonLines" : [
+        "  H Flip     V Flip             ",
+        "                                ",
+        "                                ",
+        "                                "
+      ],
+      "knobLines" : [
+        "   Pan        Tilt       Zoom   ",
+        "  Rotate     Width      Height  ",
+        "                                ",
+        "                                "
+      ],
+      "name" : "Sizing",
+      "path" : [
+        0,
+        0
+      ]
+    },
+    {
+      "buttonLines" : [
+        " Base Mem  Auto Color Switch TL ",
+        "Base Mem All           A\/C Mode ",
+        "Base Mem Reset        Cursor On ",
+        "            Log >  Primary Adj >"
+      ],
+      "knobLines" : [
+        " Lum Lift  Lum Gamma   Lum Gain ",
+        " Contrast    Pivot     Lum Mix  ",
+        "Saturation    Hue  Master Offset",
+        " R Offset   G Offset   B Offset "
+      ],
+      "name" : "Primary",
+      "path" : [
+        0,
+        1
+      ]
+    },
+    {
+      "buttonLines" : [
+        "                                ",
+        "                                ",
+        "                       Primary >",
+        "                   Primary Adj >"
+      ],
+      "knobLines" : [
+        " R Offset   G Offset   B Offset ",
+        "Master Offset                   ",
+        " Contrast    Pivot    Low Range ",
+        "Saturation    Hue     High Range"
+      ],
+      "name" : "Log",
+      "path" : [
+        0,
+        2
+      ]
+    },
+    {
+      "buttonLines" : [
+        "                                ",
+        "                                ",
+        "                                ",
+        "                      Primary > "
+      ],
+      "knobLines" : [
+        "   Red       Green       Blue   ",
+        "   Lum                          ",
+        "             ����ؠ      Lum    ",
+        "   Red       Green       Blue   "
+      ],
+      "name" : "Curves",
+      "path" : [
+        0,
+        3
+      ]
+    },
+    {
+      "buttonLines" : [
+        "                                ",
+        "                                ",
+        "                                ",
+        "                      Low Clip >"
+      ],
+      "knobLines" : [
+        "   Red       Green       Blue   ",
+        "  Master                        ",
+        "           ����������  Master  ",
+        "   Red       Green       Blue   "
+      ],
+      "name" : "H Clip",
+      "path" : [
+        0,
+        4
+      ]
+    },
+    {
+      "buttonLines" : [
+        "                                ",
+        "                                ",
+        "                                ",
+        "                     High Clip >"
+      ],
+      "knobLines" : [
+        "   Red       Green       Blue   ",
+        "  Master                        ",
+        "           ����������   Master  ",
+        "   Red       Green       Blue   "
+      ],
+      "name" : "L Clip",
+      "path" : [
+        0,
+        5
+      ]
+    },
+    {
+      "buttonLines" : [
+        " Add Ser.   Add Par.   Add Lay. ",
+        " Add Out.    Append             ",
+        "En\/Dis All En\/Dis Node Del Node ",
+        "                                "
+      ],
+      "knobLines" : [
+        "                                ",
+        "                                ",
+        "                                ",
+        "                                "
+      ],
+      "name" : "Node",
+      "path" : [
+        0,
+        6
+      ]
+    },
+    {
+      "buttonLines" : [
+        "                                ",
+        "                                ",
+        "                       Primary >",
+        "                           Log >"
+      ],
+      "knobLines" : [
+        "Highlights  Color Boost  Temp   ",
+        " Shadows    Mid Detail   Tint   ",
+        "                                ",
+        "                                "
+      ],
+      "name" : "Primary Adj",
+      "path" : [
+        0,
+        7
+      ]
+    },
+    {
+      "buttonLines" : [
+        "  HSL Q     HSL Q 2     Window  ",
+        "   Blur       Key               ",
+        " Version    Gallery   Stereo 3D ",
+        "                                "
+      ],
+      "knobLines" : [
+        "�����堠�    Centre     Width   ",
+        "              Soft       Sym    ",
+        "White Clip Cln White   Blur Rad ",
+        "Black Clip Cln Black  I\/O Ratio "
+      ],
+      "name" : "HSL Q",
+      "path" : [
+        1,
+        0
+      ]
+    },
+    {
+      "buttonLines" : [
+        "           Highlight            ",
+        "           Invert All           ",
+        "           HSL Invert           ",
+        "            Outline    HSL Q >  "
+      ],
+      "knobLines" : [
+        "  ���Ԡ     Low Clip  High Clip ",
+        "            Low Soft  High Soft ",
+        "  ���͠     Low Clip  High Clip ",
+        "            Low Soft  High Soft "
+      ],
+      "name" : "HSL Q 2",
+      "path" : [
+        1,
+        1
+      ]
+    },
+    {
+      "buttonLines" : [
+        "   CPW        GPW        Add    ",
+        "   LPW       On\/Off      Del    ",
+        "   PPW        Prev       Next   ",
+        "   PCW      Trk Bck    Trk Fwd  "
+      ],
+      "knobLines" : [
+        "   Size      Aspect             ",
+        "   Pan        Tilt      Rotate  ",
+        "                         Soft   ",
+        "                                "
+      ],
+      "name" : "Window",
+      "path" : [
+        1,
+        2
+      ]
+    },
+    {
+      "buttonLines" : [
+        "                                ",
+        "                                ",
+        "                                ",
+        "                                "
+      ],
+      "knobLines" : [
+        "  Radius    H\/V Ratio           ",
+        "                                ",
+        "                                ",
+        "                                "
+      ],
+      "name" : "Blur",
+      "path" : [
+        1,
+        3
+      ]
+    },
+    {
+      "buttonLines" : [
+        " ��������    Invert   Matte Mask",
+        " ��������    Invert   Matte Mask",
+        "                                ",
+        " ��������    Invert             "
+      ],
+      "knobLines" : [
+        " ��������  Qual Gain Qual Offset",
+        " ��������    Radius   H\/V Ratio ",
+        "              Gain      Offset  ",
+        " ��������   Opacity     Offset  "
+      ],
+      "name" : "Key",
+      "path" : [
+        1,
+        4
+      ]
+    },
+    {
+      "buttonLines" : [
+        " Add Ver   Default Ver          ",
+        " Prev Ver  Next Ver             ",
+        " Orig Mem  Preview Mem          ",
+        "                                "
+      ],
+      "knobLines" : [
+        "                                ",
+        "                                ",
+        "                                ",
+        "                                "
+      ],
+      "name" : "Version",
+      "path" : [
+        1,
+        6
+      ]
+    },
+    {
+      "buttonLines" : [
+        "Prev Still Next Still  Ref Mode ",
+        "                      Wipe Type ",
+        "                     Invert Wipe",
+        "                                "
+      ],
+      "knobLines" : [
+        "                                ",
+        "                                ",
+        "                                ",
+        "                   Wipe Position"
+      ],
+      "name" : "Gallery",
+      "path" : [
+        1,
+        7
+      ]
+    },
+    {
+      "buttonLines" : [
+        "           Gang\/Solo            ",
+        "          Stereo\/Mono           ",
+        "           Left\/Right           ",
+        "         Zoom\/Opposite          "
+      ],
+      "knobLines" : [
+        "   Pan        Tilt       Zoom   ",
+        "  Rotate             Convergence",
+        "                                ",
+        "  Pitch       Yaw               "
+      ],
+      "name" : "Stereo 3D",
+      "path" : [
+        1,
+        8
+      ]
+    }
+  ]
+}

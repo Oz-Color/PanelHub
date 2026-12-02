@@ -379,6 +379,10 @@ struct Profile: Codable, Equatable {
     var name: String? = nil
     /// Apps that don't speak Tangent: matched to the front app by bundle ID (keyboard only).
     var bundleID: String? = nil
+    /// Speed while Fine is on (default Mapper.fineFactor, a quarter).
+    var fineSpeed: Double? = nil
+    /// On-screen label for this app (default on), and for its balls and rings (default on).
+    var label: Bool? = nil, labelBallsRings: Bool? = nil
 
     static let defaultLayout = "default"
     /// Used when the front app has no preset and no Tangent app is connected.
@@ -560,7 +564,7 @@ struct Mapper {
             }
             guard let a = assignment(c) else { return [] }
             let sign: Double = a.invert == true ? -1 : 1
-            let fine = fineHeld > 0 ? Self.fineFactor : 1
+            let fine = fineHeld > 0 ? profile.fineSpeed ?? Self.fineFactor : 1
             if a.type == .keys {
                 let counts: Double, perKey: Double
                 switch c {

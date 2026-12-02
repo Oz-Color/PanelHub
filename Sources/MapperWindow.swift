@@ -1,4 +1,5 @@
 import AppKit
+import ServiceManagement
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -139,6 +140,9 @@ final class MapperModel: ObservableObject {
         didSet { UserDefaults.standard.set(showActions, forKey: "mapper.showActions") }
     }
     @Published var hovered: Spot?
+    /// Cmd held: show the panel's own printed labels, nothing of the mapping (to see what's under an action).
+    @Published var peek = false
+    var actionsShown: Bool { showActions && !peek }
     @Published private(set) var controls: AppControls?
 
     init(store: PresetStore, app: String) {
@@ -161,7 +165,7 @@ final class MapperModel: ObservableObject {
     @Published private(set) var appMenus: [[String]] = []
     func loadMenus() { appMenus = profile.flatMap(AppMenus.running).map(AppMenus.read) ?? [] }
 
-    /// Resolve's pages, from Learn Resolve Actions.
+    /// Resolve's pages and their knob/button names, shipped in the app.
     @Published private(set) var resolveCatalog: ResolveCatalog?
 
     var profile: Profile? { store.current(app) }
@@ -228,12 +232,20 @@ final class MapperModel: ObservableObject {
 
     /// The wheel on a ball, by name, when its X and Y match one of the app's bindings.
     func wheel(_ ball: Int) -> String? {
-        guard let x = assignment(.ballX(ball))?.tangentID, let y = assignment(.ballY(ball))?.tangentID else { return nil }
+        let ax = assignment(.ballX(ball)), ay = assignment(.ballY(ball))
+        if ax?.type == .element, ax?.panel == "tk", let n = ax?.number {  // Resolve: Tk encoders 0/1, 3/4, 6/7
+            return n % 3 == 0 && n < 9 && ay?.panel == "tk" && ay?.number == n + 1 ? Self.resolveWheels[n / 3] : "Custom"
+        }
+        guard let x = ax?.tangentID, let y = ay?.tangentID else { return nil }
         return controls?.wheels.first { $0.members[0] == x && $0.members[1] == y }?.name ?? "Custom"
     }
 
-    /// Name of what a control does, for labels. Never an ID.
-    func label(_ a: Assignment?) -> String? {
+    static let resolveWheels = ["Lift", "Gamma", "Gain"]
+
+    func label(_ a: Assignment?) -> String? { Self.label(a, controls: controls) }
+
+    /// Name of what a control does, for labels and the on-screen overlay. Never an ID.
+    static func label(_ a: Assignment?, controls: AppControls?) -> String? {
         guard let a else { return nil }
         switch a.type {
         case .shift: return "Shift"
@@ -389,7 +401,7 @@ struct PanelDrawing: View {
     private func isSelected(_ s: Spot) -> Bool { model.selected == s }
 
     private func knob(_ i: Int) -> some View {
-        let assigned = model.label(model.assignment(.knob(i)))
+        let assigned = model.peek ? nil : model.label(model.assignment(.knob(i)))
         let on = isSelected(.knob(i))
         let x = PanelLayout.knobX[i], y = PanelLayout.knobY
         return ZStack {
@@ -413,13 +425,13 @@ struct PanelDrawing: View {
     }
 
     private func key(_ k: PanelLayout.Key) -> some View {
-        let a = model.assignment(.button(k.index))
+        let a = model.peek ? nil : model.assignment(.button(k.index))
         let on = isSelected(.button(k.index))
-        let face = model.showActions ? (model.label(a) ?? k.label) : k.label
+        let face = model.actionsShown ? (model.label(a) ?? k.label) : k.label
         return interactive(.button(k.index),
-            Text(face).font(.system(size: model.showActions && a != nil ? 10.5 : 12.5, weight: .bold))
+            Text(face).font(.system(size: model.actionsShown && a != nil ? 10.5 : 12.5, weight: .bold))
                 .multilineTextAlignment(.center).lineLimit(3).minimumScaleFactor(0.6)
-                .foregroundStyle(a == nil ? Color.white.opacity(model.showActions ? 0.35 : 0.75) : Color.white)
+                .foregroundStyle(a == nil ? Color.white.opacity(model.actionsShown ? 0.35 : 0.75) : Color.white)
                 .padding(.horizontal, 3)
                 .frame(width: k.width, height: 48)
                 .background(
@@ -457,12 +469,12 @@ struct PanelDrawing: View {
                     .frame(width: 180, height: 180)
                     .contentShape(Circle()))
             VStack(spacing: 2) {
-                Text(model.wheel(i) ?? "").font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.accent)
-                if model.showActions, let ringLabel {
+                Text(model.peek ? "" : model.wheel(i) ?? "").font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.accent)
+                if model.actionsShown, let ringLabel {
                     Text("Ring: \(ringLabel)").font(.system(size: 13, weight: .medium)).foregroundStyle(Theme.accent.opacity(0.8))
                 }
             }
-            .offset(y: model.showActions ? 190 : 182).allowsHitTesting(false)
+            .offset(y: model.actionsShown ? 190 : 182).allowsHitTesting(false)
         }
         .position(c)
     }
@@ -517,6 +529,8 @@ struct MapperView: View {
     @ObservedObject var store: PresetStore
     @State private var showSensitivity = false
     @AppStorage("backlight") private var backlight = 100   // read by Panel, for every app
+    @State private var openAtLogin = SMAppService.mainApp.status == .enabled
+    @State private var popoverDrawn = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -532,7 +546,7 @@ struct MapperView: View {
                         Toggle("Select a control by touching it on the panel", isOn: $model.touchSelects)
                         Toggle("Show actions on the buttons", isOn: $model.showActions)
                         Spacer()
-                        Text("Drag a control onto another to swap them").foregroundStyle(Theme.text2.opacity(0.7))
+                        Text("Drag to swap  ·  Hold ⌘ for the panel's own labels").foregroundStyle(Theme.text2.opacity(0.7))
                     }
                     .font(.callout).foregroundStyle(Theme.text2)
                     .frame(height: MapperWindow.footerHeight)
@@ -553,6 +567,7 @@ struct MapperView: View {
 
     private var toolbar: some View {
         HStack(spacing: 12) {
+            AppIcon(app: model.app, bundleID: model.profile?.bundleID)
             Menu {
                 ForEach(store.presets.keys.sorted(), id: \.self) { a in
                     Button(a) { model.app = a }
@@ -656,8 +671,18 @@ struct MapperView: View {
             }
             .buttonStyle(.plain)
             .focusable(false)   // no focus ring on it when the window opens
-            .help("\(model.app) sensitivity and panel backlight")
-            .popover(isPresented: $showSensitivity, arrowEdge: .bottom) { sensitivity }
+            .help("Settings: \(model.app) sensitivity and label, panel backlight, open at login")
+            .popover(isPresented: $showSensitivity, arrowEdge: .bottom) {
+                // The popover is its own window and gets its dark look a moment after it opens: sliders drawn
+                // before that keep hollow knobs until touched. Rebuild them once it's open.
+                sensitivity.environment(\.colorScheme, .dark).tint(Theme.accent)
+                    .id(popoverDrawn)
+                    .onAppear { DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { popoverDrawn = true } }
+                    .onDisappear { popoverDrawn = false }
+            }
+            .onChange(of: openAtLogin) { on in
+                if on { try? SMAppService.mainApp.register() } else { try? SMAppService.mainApp.unregister() }
+            }
         }
     }
 
@@ -669,13 +694,20 @@ struct MapperView: View {
             speed("Knobs", model.profile?.knobSpeed ?? 1) { v in model.edit { $0.knobSpeed = v } }
             Text("For \(model.app) only, saved in its \(model.profile?.name ?? "current") preset, on top of each control's own sensitivity.")
                 .font(.caption).foregroundStyle(.secondary)
+            Toggle("Show label on screen for \(model.app)", isOn: Binding(get: { model.profile?.label != false },
+                                                                         set: { v in model.edit { $0.label = v ? nil : false } }))
+            Toggle("Also for balls and rings", isOn: Binding(get: { model.profile?.labelBallsRings != false },
+                                                             set: { v in model.edit { $0.labelBallsRings = v ? nil : false } }))
+                .disabled(model.profile?.label == false).padding(.leading, 20)
             Divider()
+            Toggle("Open Panel Hub at login", isOn: $openAtLogin)
             VStack(alignment: .leading, spacing: 2) {
                 Text("Panel backlight").font(.callout.weight(.medium))
                 HStack {
                     Slider(value: Binding(get: { Double(backlight) }, set: { backlight = Int($0.rounded()) }), in: 0...100)
                     Text("\(backlight)%").monospacedDigit().frame(width: 44, alignment: .trailing)
                 }
+                .resetOnDoubleClick { backlight = 100 }
             }
         }
         .padding(16)
@@ -775,6 +807,11 @@ struct BallEditor: View {
             Menu {
                 Button("Nothing") { model.set(nil, for: .ballX(ball)); model.set(nil, for: .ballY(ball)) }
                 Divider()
+                if model.app == "DaVinci Resolve" {
+                    ForEach(0..<3, id: \.self) { w in
+                        Button(MapperModel.resolveWheels[w]) { setResolveWheel(w) }
+                    }
+                }
                 ForEach(wheels, id: \.name) { w in
                     Button(w.name) {
                         let names = model.controls?.parameters ?? [:]
@@ -784,6 +821,7 @@ struct BallEditor: View {
             } label: {
                 Text(model.wheel(ball) ?? "Nothing").frame(maxWidth: .infinity, alignment: .leading)
             }
+            .focusable(false)   // no focus ring when the inspector shows
             if x != nil || y != nil {
                 SensitivityRow(value: x?.sensitivity ?? y?.sensitivity ?? 1, set: { v in
                     for c in [Control.ballX(ball), .ballY(ball)] {
@@ -800,6 +838,16 @@ struct BallEditor: View {
                 }
                 .buttonStyle(.link)
             }
+        }
+    }
+
+    /// Resolve's wheels are Element Tk encoders: left/right = 3w, up/down = 3w + 1. Keeps sensitivity and invert.
+    private func setResolveWheel(_ w: Int) {
+        for (c, n, axis) in [(Control.ballX(ball), 3 * w, "left/right"), (.ballY(ball), 3 * w + 1, "up/down")] {
+            var a = model.assignment(c) ?? Assignment(type: .element)
+            a.type = .element; a.panel = "tk"; a.number = n; a.page = nil; a.id = nil
+            a.name = "\(MapperModel.resolveWheels[w]) wheel \(axis)"
+            model.set(a, for: c)
         }
     }
 
@@ -879,9 +927,10 @@ struct AssignmentEditor: View {
                         Text("Acceleration")
                         Slider(value: Binding(get: { a.acceleration ?? 0 }, set: { v in
                             var b = a; b.acceleration = v < 0.02 ? nil : (v * 100).rounded() / 100; model.set(b, for: control)
-                        }), in: 0...3)
+                        }), in: 0...5)
                         Text(a.acceleration.map { String(format: "%.2f", $0) } ?? "Off").monospacedDigit().frame(width: 40, alignment: .trailing)
                     }
+                    .resetOnDoubleClick { var b = a; b.acceleration = nil; model.set(b, for: control) }
                     .help("Sensitivity sets slow, precise moves. Acceleration bends the curve so fast moves go much further. Off = steady.")
                     Toggle("Invert direction", isOn: Binding(get: { a.invert == true }, set: { v in
                         var b = a; b.invert = v ? true : nil; model.set(b, for: control)
@@ -938,10 +987,6 @@ struct AssignmentEditor: View {
                                              name: "Reset " + (name.components(separatedBy: " · ").last ?? name)), for: .button(k))
                     }
                 }
-            }
-            if model.resolveCatalog == nil {
-                Text("Run Learn Resolve Actions from the menu to list every page's knobs and buttons.")
-                    .font(.caption).foregroundStyle(Theme.text2)
             }
             // Raw Element control, for anything not in the list.
             DisclosureGroup("Advanced") {
@@ -1004,7 +1049,20 @@ struct AssignmentEditor: View {
                 Text("While held").tag(false)
                 Text("On / off with each press").tag(true)
             }
-            Text(a.type == .shift ? "Controls use the Shift layer while it's on." : "Everything moves at a quarter of the speed while it's on.")
+            if a.type == .fine {
+                let speed = model.profile?.fineSpeed ?? Mapper.fineFactor
+                HStack {
+                    Text("Fine speed").foregroundStyle(Theme.text2)
+                    Slider(value: Binding(get: { speed }, set: { v in
+                        let r = (v * 100).rounded() / 100
+                        model.edit { $0.fineSpeed = r == Mapper.fineFactor ? nil : r }
+                    }), in: 0.05...0.9)
+                    Text("\(Int((speed * 100).rounded()))%").monospacedDigit().frame(width: 44, alignment: .trailing)
+                }
+                .resetOnDoubleClick { model.edit { $0.fineSpeed = nil } }
+                .help("How fast everything moves while Fine is on, for this app")
+            }
+            Text(a.type == .shift ? "Controls use the Shift layer while it's on." : "Everything moves slower while it's on.")
                 .font(.caption).foregroundStyle(Theme.text2)
             if PanelReport.ledBit[{ if case .button(let i) = control { return i } else { return -1 } }()] != nil {
                 Text("Its light shows when it's on.").font(.caption).foregroundStyle(Theme.text2)
@@ -1049,6 +1107,14 @@ struct SensitivityRow: View {
             Text(String(format: "×%.2f", value)).monospacedDigit().frame(width: 50, alignment: .trailing)
             Button("1×") { set(nil) }.buttonStyle(.borderless).font(.caption)
         }
+        .resetOnDoubleClick { set(nil) }
+    }
+}
+
+extension View {
+    /// Double-click a slider row (the slider or its value) to put it back to its default.
+    func resetOnDoubleClick(_ reset: @escaping () -> Void) -> some View {
+        contentShape(Rectangle()).simultaneousGesture(TapGesture(count: 2).onEnded(reset))
     }
 }
 
@@ -1123,6 +1189,9 @@ final class MapperWindow: NSObject, NSWindowDelegate {
         return (titleBar + toolbarHeight + 1 + 20 + drawing + footerGap + footerHeight + footerGap).rounded()  // window frame height
     }
 
+    /// Cmd-Tab away lets go of Cmd in another app: don't leave the drawing stuck on the panel's own labels.
+    func windowDidResignKey(_ n: Notification) { if model?.peek == true { model?.peek = false } }
+
     func windowWillResize(_ sender: NSWindow, to size: NSSize) -> NSSize {
         let w = max(size.width, Self.minWidth)
         return NSSize(width: w, height: Self.height(forWidth: w))
@@ -1158,8 +1227,10 @@ final class MapperWindow: NSObject, NSWindowDelegate {
             // Holding Shift on the keyboard shows the Shift layer while it's held.
             NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] e in
                 guard let self, e.window === self.window, let m = self.model, !ShortcutField.recording else { return e }
-                let held = e.modifierFlags.contains(.shift)
-                if m.shift != held { m.shift = held }
+                // Shift alone only: Cmd+Shift+M or Cmd+Shift+4 must not flash the (often empty) Shift layer
+                let mods = e.modifierFlags.intersection([.shift, .command, .control, .option])
+                if m.shift != (mods == .shift) { m.shift = mods == .shift }
+                if m.peek != (mods == .command) { m.peek = mods == .command }  // Cmd alone: the panel's own labels
                 return e
             }
             NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
@@ -1177,5 +1248,30 @@ final class MapperWindow: NSObject, NSWindowDelegate {
         window?.makeKeyAndOrderFront(nil)
         DispatchQueue.main.async { [weak self] in self?.window?.makeFirstResponder(nil) }  // nothing highlighted on open
         window?.makeFirstResponder(nil)   // nothing highlighted when it opens
+    }
+}
+
+/// Icon of the app a mapping is for: by bundle ID (keyboard apps), else a running or installed app with that name.
+struct AppIcon: View {
+    let app: String
+    let bundleID: String?
+
+    var body: some View {
+        if let icon = Self.icon(app, bundleID) {
+            Image(nsImage: icon).resizable().frame(width: 26, height: 26).help(app)
+        } else {
+            Image(systemName: "app.dashed").font(.system(size: 20)).foregroundStyle(Theme.text2).frame(width: 26, height: 26)
+        }
+    }
+
+    static func icon(_ app: String, _ bundleID: String?) -> NSImage? {
+        let ws = NSWorkspace.shared
+        if let id = bundleID, let url = ws.urlForApplication(withBundleIdentifier: id) { return ws.icon(forFile: url.path) }
+        guard app != Profile.anyApp, !app.isEmpty else { return nil }
+        let running = ws.runningApplications  // exact name first, so "Livegrade" isn't shown as Livegrade Frontier
+        if let r = running.first(where: { $0.localizedName == app }) ?? running.first(where: { $0.localizedName?.hasPrefix(app) == true }),
+           let i = r.icon { return i }
+        let path = "/Applications/\(app).app"
+        return FileManager.default.fileExists(atPath: path) ? ws.icon(forFile: path) : nil
     }
 }

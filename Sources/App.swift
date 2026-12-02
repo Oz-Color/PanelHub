@@ -103,7 +103,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func appActivated(_ n: Notification) {
         if let l = frontmostLink() { activeLink = l; refreshIcon() }
         refreshLEDs()
+        // Mapping follows the app the panel drives; not when Panel Hub itself comes forward (you're editing).
+        guard NSWorkspace.shared.frontmostApplication?.bundleIdentifier != Bundle.main.bundleIdentifier else { return }
+        lastFrontProfile = currentProfileName
+        if mapperWindow.isVisible, let m = mapperWindow.model, m.app != lastFrontProfile, !lastFrontProfile!.isEmpty {
+            m.app = lastFrontProfile!
+        }
     }
+    /// The preset the panel drove when another app was last in front, for opening Mapping from Panel Hub itself.
+    private var lastFrontProfile: String?
 
     private func refreshLEDs() {
         let t = paused ? nil : target()
@@ -144,6 +152,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if t.link != nil && t.link !== frontmostLink() { mapper.keyPresses.removeAll { $0.down } }
         sendKeys()
         panel.leds = mapper.leds(profile: t.profile, mode: t.link?.mode)
+        showOverlay(e, t)
+    }
+
+    /// Name of the touched control in the on-screen pill (presses and moves).
+    private func showOverlay(_ e: PanelEvent, _ t: (profile: Profile, link: AppLink?)) {
+        let c: Control
+        switch e {
+        case .button(let i, let pressed): guard pressed else { return }; c = .button(i)
+        case .move(let m, let amount): guard abs(amount) > 0 else { return }; c = m
+        }
+        guard t.profile.label != false else { return }
+        switch c {
+        case .ballX, .ballY, .ring: if t.profile.labelBallsRings == false { return }
+        default: break
+        }
+        let layout = t.profile.layout(mode: t.link?.mode)
+        guard let a = (mapper.shiftHeld > 0 ? layout?.shift?[c.key] : nil) ?? layout?.controls[c.key],
+              var title = MapperModel.label(a, controls: t.link?.controls) else { return }
+        switch c {
+        case .ballX, .ballY:  // X and Y alternate: show the wheel's name so the label stays steady
+            if let id = a.tangentID, let w = t.link?.controls?.wheels.first(where: { $0.members.prefix(2).contains(id) }) { title = w.name }
+        default: break
+        }
+        Overlay.shared.show(title)
     }
 
     private func sendKeys() {
@@ -228,11 +260,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.addItem(.separator())
         }
         menu.addItem(withTitle: "Mapping…", action: #selector(openMapper), keyEquivalent: "m")
-        if hub.links.contains(where: { $0.name == "DaVinci Resolve" }) {
-            menu.addItem(withTitle: learning ?? "Learn Resolve Actions", action: learning == nil ? #selector(learnResolve) : nil, keyEquivalent: "")
-        }
-        let login = menu.addItem(withTitle: "Open at Login", action: #selector(toggleLogin), keyEquivalent: "")
-        login.state = SMAppService.mainApp.status == .enabled ? .on : .off
+        let names = menu.addItem(withTitle: "Show Label on Screen", action: #selector(toggleOverlay), keyEquivalent: "")
+        names.state = Overlay.enabled ? .on : .off
+        names.toolTip = "A small label with what each control does and its value. Drag it where you want it."
+        if Overlay.enabled { menu.addItem(withTitle: "Reset Label Position", action: #selector(resetOverlay), keyEquivalent: "") }
         menu.addItem(.separator())
         menu.addItem(withTitle: "Check for Updates…", action: #selector(checkForUpdates), keyEquivalent: "")
         menu.addItem(withTitle: "About Panel Hub", action: #selector(openAbout), keyEquivalent: "")
@@ -242,25 +273,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func quit() { NSApp.terminate(nil) }
+    @objc private func toggleOverlay() { Overlay.enabled.toggle() }
+    @objc private func resetOverlay() { Overlay.shared.resetPosition(); Overlay.shared.show("Labels show here") }
 
-    /// Status of a running "Learn Resolve Actions", shown in its menu item; nil when idle.
-    private var learning: String?
-    @objc private func learnResolve() {
-        guard let link = hub.links.first(where: { $0.name == "DaVinci Resolve" }) else { return }
-        learning = "Learning Resolve actions…"
-        ResolveLearner.run(link, progress: { [weak self] in self?.learning = $0 }) { [weak self] catalog in
-            self?.mapper = Mapper()  // the learner moved Resolve's pages
-            self?.mapperWindow.model?.refreshControls()  // show the new actions straight away
-            self?.learning = nil
-            let alert = NSAlert()
-            alert.messageText = catalog.map { "Learned \($0.pages.count) Resolve pages" } ?? "Couldn't learn Resolve's pages"
-            alert.informativeText = catalog == nil
-                ? "Set Resolve's control panel to Tangent Element, open the Color page, and try again."
-                : "Their knobs and buttons can now be picked by name in Mapping."
-            NSApp.activate(ignoringOtherApps: true)
-            alert.runModal()
-        }
-    }
     /// The preset the panel drives right now (keyboard-only apps included), for opening Mapping on it.
     private var currentProfileName: String {
         target()?.profile.app ?? activeLink.map(\.name).flatMap { profiles[$0] != nil ? $0 : nil } ?? profiles.keys.sorted().first ?? ""
@@ -284,10 +299,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if alert.runModal() == .alertFirstButtonReturn { updater.install() }
         }
     }
-    @objc private func openMapper() { mapperWindow.show(store: store, app: currentProfileName); refreshIcon() }
-    @objc private func toggleLogin() {
-        if SMAppService.mainApp.status == .enabled { try? SMAppService.mainApp.unregister() }
-        else { try? SMAppService.mainApp.register() }
+    @objc private func openMapper() {
+        let fromSelf = NSWorkspace.shared.frontmostApplication?.bundleIdentifier == Bundle.main.bundleIdentifier
+        mapperWindow.show(store: store, app: fromSelf ? lastFrontProfile ?? currentProfileName : currentProfileName)
+        refreshIcon()
     }
 }
 
