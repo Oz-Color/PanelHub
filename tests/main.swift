@@ -251,6 +251,17 @@ keyMapper.releaseKeys()
 check(keyMapper.keyPresses.last == KeyPress(shortcut: cmdS, down: false), "releaseKeys lets go of held keys")
 check(keyProfile.keyboardOnly && !profile.keyboardOnly, "keyboard-only presets")
 
+// A button pressed in the Shift layer is released there, even after Shift was let go first
+let actionProfile = Profile(app: "Livegrade", layouts: ["default": Layout(controls: [
+    "button 24": Assignment(type: .shift), "button 30": Assignment(type: .action, id: "0x00000001"),
+], shift: ["button 30": Assignment(type: .action, id: "0x00000002")])])
+var actionMapper = Mapper()
+_ = actionMapper.handle(.button(24, pressed: true), profile: actionProfile, mode: nil, controls: nil)
+let on = actionMapper.handle(.button(30, pressed: true), profile: actionProfile, mode: nil, controls: nil).map(cmdAndFields)
+_ = actionMapper.handle(.button(24, pressed: false), profile: actionProfile, mode: nil, controls: nil)
+let off = actionMapper.handle(.button(30, pressed: false), profile: actionProfile, mode: nil, controls: nil).map(cmdAndFields)
+check(on.first?.1 == [2] && off.first?.0 == Hub.actionOff && off.first?.1 == [2], "shifted action released as pressed: \(on) \(off)")
+
 // LEDs and Shift / Fine toggle
 let ledProfile = Profile(app: "Livegrade", layouts: ["default": Layout(controls: [
     "button 24": Assignment(type: .shift), "button 25": Assignment(type: .fine, toggle: true),

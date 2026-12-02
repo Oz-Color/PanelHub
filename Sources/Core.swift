@@ -436,8 +436,8 @@ struct Mapper {
     /// Keys to press or release in the front app, from the last handle() calls; the caller sends and clears them.
     var keyPresses: [KeyPress] = []
     var menuPresses: [[String]] = []   // menu bar items for the app to press (App does it, through Accessibility)
-    /// Shortcut pressed per button, released with that button even if Shift changed in between.
-    private var heldKeys: [Int: Shortcut] = [:]
+    /// What each held button did when pressed: its release goes to the same control even if Shift changed in between.
+    private var held: [Int: Assignment] = [:]
     private var pressed: Set<Int> = []
     private var keyRemainder: [String: Double] = [:]
     /// Knobs and rings sending keys: panel counts per key press at sensitivity 1
@@ -461,8 +461,10 @@ struct Mapper {
 
     /// Release every key still held, e.g. before switching to another app's preset.
     mutating func releaseKeys() {
-        keyPresses += heldKeys.values.map { KeyPress(shortcut: $0, down: false) }
-        heldKeys = [:]
+        for (i, a) in held where a.type == .keys {
+            if let s = a.keys?.first, s.code != Shortcut.none { keyPresses.append(KeyPress(shortcut: s, down: false)) }
+            held[i] = nil
+        }
     }
 
     /// Acceleration curve: a report with more movement (a faster turn) counts for more than its size, while a
@@ -517,17 +519,14 @@ struct Mapper {
                 if a.type == .shift { change(&shiftHeld) } else { change(&fineHeld) }
                 return []
             }
-            if !pressed, let s = heldKeys.removeValue(forKey: i) {
-                keyPresses.append(KeyPress(shortcut: s, down: false))
-                return []
-            }
-            guard let a = assignment(.button(i)) else { return [] }
+            if pressed { held[i] = assignment(.button(i)) }
+            guard let a = pressed ? held[i] : held.removeValue(forKey: i) else { return [] }
             if a.type == .menuItem {
                 if pressed, let m = a.menuPath { menuPresses.append(m) }
                 return []
             }
             if a.type == .keys {
-                if pressed, let s = a.keys?.first, s.code != Shortcut.none { heldKeys[i] = s; keyPresses.append(KeyPress(shortcut: s, down: true)) }
+                if let s = a.keys?.first, s.code != Shortcut.none { keyPresses.append(KeyPress(shortcut: s, down: pressed)) }
                 return []
             }
             if a.type == .element {

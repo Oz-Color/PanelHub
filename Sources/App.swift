@@ -140,6 +140,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         guard let t else { panel.leds = 0; return }
         for msg in mapper.handle(e, profile: t.profile, mode: t.link?.mode, controls: t.link?.controls) { t.link?.send(msg) }
+        // Keys land in the front app: no new presses when the preset is a Tangent app in the background
+        if t.link != nil && t.link !== frontmostLink() { mapper.keyPresses.removeAll { $0.down } }
         sendKeys()
         panel.leds = mapper.leds(profile: t.profile, mode: t.link?.mode)
     }
