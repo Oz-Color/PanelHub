@@ -156,7 +156,7 @@ let xml3 = """
 </Group></Controls></TangentWave>
 """
 let c3 = AppControls.parse(Data(xml3.utf8))
-check(c3.combos.map(\.title) == ["Lift / Gamma / Gain"], "only complete combos offered: \(c3.combos.map(\.title))")
+check(c3.combos.map(\.title) == ["CDL: Lift / Gamma / Gain"], "only complete combos offered: \(c3.combos.map(\.title))")
 var wp = Profile(app: "x", layouts: ["default": Layout(controls: ["ball 0 x": Assignment(type: .parameter, id: "0x1", sensitivity: 2)])])
 wp.assignWheel(c3.bindings[0], ball: 0, withRing: false, layout: "default", shift: false, names: c3.parameters)
 check(wp.assignment("ball 0 x", layout: "default", shift: false)?.id == "0x20033002"
@@ -221,6 +221,64 @@ check(mfPress(43).map { $0.1[1] } == [18, 18, 9] && mfPress(43)[0].1[0] == Hub.p
 check(mfPress(45).map { $0.1[1] } == [12, 12, 0], "Menu A, then Prev Frame")
 check(mfPress(50).map { $0.1[1] } == [15], "Play Forward: no menu")
 check(mfm.handle(.button(43, pressed: false), profile: mfp, mode: nil, controls: nil).count == 1, "release: just the key")
+
+// Keyboard shortcuts
+let cmdS = Shortcut(code: 1, mods: 1 << 20, label: "⌘S"), right = Shortcut(code: 124, mods: 0, label: "→"), left = Shortcut(code: 123, mods: 0, label: "←")
+var keyProfile = Profile(app: "Finder", layouts: ["default": Layout(controls: [
+    "button 30": Assignment(type: .keys, keys: [cmdS]), "button 24": Assignment(type: .shift),
+    "knob 3": Assignment(type: .keys, keys: [right, left]), "ring 1": Assignment(type: .keys, keys: [right, left]),
+    "ball 0 x": Assignment(type: .keys, keys: [right, left]),
+], shift: ["button 30": Assignment(type: .keys, keys: [right])])], bundleID: "com.apple.finder")
+var keyMapper = Mapper()
+_ = keyMapper.handle(.button(30, pressed: true), profile: keyProfile, mode: nil, controls: nil)
+_ = keyMapper.handle(.button(24, pressed: true), profile: keyProfile, mode: nil, controls: nil)   // Shift while ⌘S is held
+_ = keyMapper.handle(.button(30, pressed: false), profile: keyProfile, mode: nil, controls: nil)
+check(keyMapper.keyPresses == [KeyPress(shortcut: cmdS, down: true), KeyPress(shortcut: cmdS, down: false)], "button key follows press, released as pressed")
+keyMapper.keyPresses = []
+_ = keyMapper.handle(.button(24, pressed: false), profile: keyProfile, mode: nil, controls: nil)
+_ = keyMapper.handle(.move(.knob(3), 360 * 100), profile: keyProfile, mode: nil, controls: nil)
+check(keyMapper.keyPresses.isEmpty, "knob: under one key's worth sends nothing")
+_ = keyMapper.handle(.move(.knob(3), 360 * 30), profile: keyProfile, mode: nil, controls: nil)
+check(keyMapper.keyPresses == [KeyPress(shortcut: right, down: true), KeyPress(shortcut: right, down: false)], "knob: remainder adds up to one key")
+keyMapper.keyPresses = []
+_ = keyMapper.handle(.move(.ring(1), -25), profile: keyProfile, mode: nil, controls: nil)
+check(keyMapper.keyPresses.count == 4 && keyMapper.keyPresses[0].shortcut == left, "ring backwards: two left keys")
+keyMapper.keyPresses = []
+_ = keyMapper.handle(.move(.ballX(0), 500), profile: keyProfile, mode: nil, controls: nil)
+check(keyMapper.keyPresses.isEmpty, "balls never send keys")
+_ = keyMapper.handle(.button(30, pressed: true), profile: keyProfile, mode: nil, controls: nil)
+keyMapper.releaseKeys()
+check(keyMapper.keyPresses.last == KeyPress(shortcut: cmdS, down: false), "releaseKeys lets go of held keys")
+check(keyProfile.keyboardOnly && !profile.keyboardOnly, "keyboard-only presets")
+
+// LEDs and Shift / Fine toggle
+let ledProfile = Profile(app: "Livegrade", layouts: ["default": Layout(controls: [
+    "button 24": Assignment(type: .shift), "button 25": Assignment(type: .fine, toggle: true),
+    "button 20": Assignment(type: .mode, id: "0x00010001"), "button 30": Assignment(type: .action, id: "0x200c0500"),
+])])
+var ledMapper = Mapper()
+func bit(_ b: Int) -> UInt64 { 1 << UInt64(PanelReport.ledBit[b]!) }
+check(ledMapper.leds(profile: ledProfile, mode: 0x00010001) == bit(20), "mode button lit for the current mode")
+check(ledMapper.leds(profile: ledProfile, mode: 0x00010002) == 0, "other mode: off")
+_ = ledMapper.handle(.button(24, pressed: true), profile: ledProfile, mode: nil, controls: nil)
+check(ledMapper.leds(profile: ledProfile, mode: nil) == bit(24) && ledMapper.shiftHeld == 1, "held shift lit")
+_ = ledMapper.handle(.button(24, pressed: false), profile: ledProfile, mode: nil, controls: nil)
+_ = ledMapper.handle(.button(25, pressed: true), profile: ledProfile, mode: nil, controls: nil)
+_ = ledMapper.handle(.button(25, pressed: false), profile: ledProfile, mode: nil, controls: nil)
+check(ledMapper.leds(profile: ledProfile, mode: nil) == bit(25) && ledMapper.fineHeld == 1, "toggled fine stays on and lit")
+_ = ledMapper.handle(.button(25, pressed: true), profile: ledProfile, mode: nil, controls: nil)
+_ = ledMapper.handle(.button(25, pressed: false), profile: ledProfile, mode: nil, controls: nil)
+check(ledMapper.fineHeld == 0 && ledMapper.leds(profile: ledProfile, mode: nil) == 0, "second press turns fine off")
+_ = ledMapper.handle(.button(30, pressed: true), profile: ledProfile, mode: nil, controls: nil)
+check(ledMapper.leds(profile: ledProfile, mode: nil) == bit(30), "LED button lit while pressed")
+
+// Menu command: a press queues the menu path for the app; release does nothing
+var mm = Mapper()
+let mp = Profile(app: "Livegrade", layouts: ["default": Layout(controls: ["button 22": Assignment(type: .menuItem, menuPath: ["View", "Show Scopes"])])])
+check(mm.handle(.button(22, pressed: true), profile: mp, mode: nil, controls: nil).isEmpty && mm.menuPresses == [["View", "Show Scopes"]], "menu command queued")
+mm.menuPresses = []
+_ = mm.handle(.button(22, pressed: false), profile: mp, mode: nil, controls: nil)
+check(mm.menuPresses.isEmpty, "menu command: nothing on release")
 
 // Starter profile parses and names real controls
 let starterURL = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)  // build.sh runs from the project root

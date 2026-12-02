@@ -17,7 +17,7 @@ Full reference: Bipedal/BMD-MicroColorPanel-Tools, PANEL_PROTOCOL.md (CC0, Windo
 - Backlight: feature 3 = `03 b b`, b = 0 to 100. Init: `0a 01` then `03 64 64`. No disable report: on quit send backlight 0, LEDs off, let the timer expire.
 - LEDs: output report 4, 6 bytes, bit n = byte n/8: 0 Bypass (red), 1 User, 2 Offset, 3 Disable (red), 4 Shift up, 5 Shift down, 6 Play still, 7 Wipe still, 8 Highlight, 9 Viewer, 10 Cursor. Output report 2: Resolve sends zeros, no visible effect.
 - Knobs: 1 count = 360 raw, about 4096 counts per turn, clockwise = +. Balls: both axes inverted vs screen. Rings: clockwise = +, 4800 raw (300 steps) per turn.
-- Feature 7 byte 1 = connection (00 BT, 02 USB unpaired, 03 USB paired), bytes 2-3 battery voltage; never write it. Feature/input 8 = battery [charging, level %].
+- Feature 7 byte 1 = connection (00 BT, 02 USB unpaired, 03 USB paired), bytes 2-3 battery voltage; never write it. Feature/input 8 = battery [charging, level %]. Panel Hub reads feature 8 at every keep-alive and takes input 8 when it comes, and shows the level in the menu only (Thomas: not next to the icon), with a bolt while charging or on USB (feature 7 byte 1 != 0) (2 Dec 2026: read 2 % with feature 7 voltage 0x3433, about 3.34 V if /4 = mV, so the scale holds). Backlight (feature 3) comes from UserDefaults "backlight" (0 to 100, mapping window settings popover) and is resent when it changes.
 - Bluetooth LE HID uses the same reports and scales. USB plugged in takes over from BT.
 - Never map AUTO COLOR + STOP held together: that is the factory reset (clears BT pairing).
 - Their button bits are ours + 8 (they count the report ID byte).
@@ -56,7 +56,7 @@ Our own findings:
 - Actions by name (Thomas: map to an action, the bridge does the page switch): an element assignment may carry `page`; Mapper sends Home, Next main page x n, the page button before it, and remembers the page (a plain Bt press makes it unknown). "Open page" = page with no number. Mapping shows "Resolve action" with a searchable list (ResolveAction.all), raw panel/number under Advanced.
 - Kb button n = push of knob n (same page): resets that knob in Resolve (tested). Mapping gives a Micro knob's push that reset automatically when the knob gets a Resolve knob action, unless the push holds something else.
 - Acceleration per control (0 to 3): counts ^ (1 + a), so a slow move (1 count a report) gets the plain sensitivity and fast ones much more. Transport wheel: sensitivity 2, acceleration 2 (x10 / 1 felt right fast but jumped 5 frames on slow moves; 2 / 2 keeps 1 frame slow and matches that fast feel at ~5 counts a report).
-- During Mac sleep the panel drops off USB every ~2 min and the bridge gives the Hub back and takes it again; harmless.
+- During Mac sleep the panel drops off USB every ~2 min; drops under 20 s no longer restart the Hub (see dropGrace).
 
 ## Design decisions (agreed with Thomas, 2026-12-01)
 
@@ -102,6 +102,28 @@ Our own findings:
 4. Resolve native hand-over.
 5. Tangent Mapper import, Silverstack check, Export/Import.
 6. Later: Daylight, LED feedback, on-screen labels.
+
+## Next steps (agreed with Thomas, 2026-12-01)
+
+Order: keyboard shortcuts, then LEDs, then on-screen overlay, then Silverstack XT and Livegrade Frontier (same Pomfort driver; Frontier starts as a copy of the Livegrade preset). Dropped: Resolve native hand-over (Resolve only goes through Panel Hub) and Tangent Mapper import. Daylight parked until installed.
+
+- Keyboard: buttons send a shortcut (key down/up follow the button, so holding repeats); knobs and rings one key per direction, sensitivity = counts per key; balls never send keys. Works in Tangent apps too. "Add App…" in the mapping window lists running apps plus "Other…"; non-Tangent presets match the bundle ID. Preset "Any Other App" (empty at first). Which preset: the front app's own preset if it has one; else the last Tangent app that was in front; "Any Other App" only when no Tangent app is connected. Record a shortcut by pressing it; ask for Accessibility the first time one is assigned.
+- LEDs: Panel Hub's own state only (Shift, Fine, current mode, flash while pressed), since apps don't report states over Tangent. Shift and Fine: hold (default) or toggle, LED when latched. Find which button carries each LED by test first.
+- Overlay: pill with action name and value (when the app sends one), fades 1.5 s after the last touch, never takes focus, stays while the mouse is over it, draggable, position remembered as a spot on the screen and used on the front app's screen; menu items to turn it off (on by default) and reset its position. No full cheat sheet for now.
+
+## Menu commands (2 Dec 2026)
+
+- A button can press any item of its app's macOS menu bar ("Menu command"): Menus.swift reads the menu tree through Accessibility (same permission as sending keys) when the editor shows, stored as a title path (`menuPath`), pressed with AXPress in the preset's app (bundle ID, else name prefix), even in the background and with its menus closed. Tangent "Menu" is something else: lists an app publishes over Tangent (Livegrade has none).
+- `open -a "Panel Hub" --args --mapping` opens the mapping window at launch, to check it after a build.
+- Mapping window toolbar stays under the title bar: SwiftUI controls placed in the transparent title bar band don't get clicks (tried 2 Dec 2026).
+
+## Pomfort variants, status, focus (2 Dec 2026)
+
+- A Tangent app with no preset starts from a copy of the app whose name begins its own (PresetStore.adopt): Livegrade Frontier got Livegrade's Default (same controls.xml, checked). The front app picks the longest matching link name, so Frontier isn't taken for Livegrade.
+- Mapping toolbar shows the panel and its battery (charging bolt). The sensitivity popover is per app (it always was: stored in the app's preset).
+- Does menu shows only what the app offers (Thomas: hide empty ones): Parameter/Reset need parameters, Action actions, Menu menus, Switch app mode 2+ modes, Resolve action only for Resolve. Reset parameter/ball/ring are one "Reset" entry with a Parameter/Ball/Ring switch. A control keeps its current kind listed. No "Parameter list" warning for Resolve.
+- Nothing may be highlighted when a window or menu opens (Thomas, all projects): toolbar menus and the menu's pause button are `.focusable(false)`, and the mapping window clears its first responder on show.
+- A short panel drop (Bluetooth, Mac sleep) used to restart the Hub server, and Livegrade/Frontier never reconnect after that. Now the Hub stays ours for 20 s after the panel drops (App.dropGrace); only a longer absence gives it back to Tangent Hub.
 
 ## Updates and releases
 

@@ -153,6 +153,14 @@ final class MapperModel: ObservableObject {
         resolveCatalog = ResolveCatalog.load()
     }
 
+    /// The Micro panel, kept current by the app (Panel Hub's App) for the toolbar.
+    @Published var panelConnected = false
+    @Published var battery: (charging: Bool, level: Int)?
+
+    /// The app's menu bar items (title paths), read when a "Menu command" editor shows; empty if it isn't running.
+    @Published private(set) var appMenus: [[String]] = []
+    func loadMenus() { appMenus = profile.flatMap(AppMenus.running).map(AppMenus.read) ?? [] }
+
     /// Resolve's pages, from Learn Resolve Actions.
     @Published private(set) var resolveCatalog: ResolveCatalog?
 
@@ -180,8 +188,8 @@ final class MapperModel: ObservableObject {
     func touched(_ e: PanelEvent) {
         // Holding the panel's own Shift button shows the Shift layer while it's held.
         if case .button(let i, let pressed) = e,
-           profile?.assignment(Control.button(i).key, layout: layout, shift: false)?.type == .shift {
-            shift = pressed
+           let a = profile?.assignment(Control.button(i).key, layout: layout, shift: false), a.type == .shift {
+            if a.toggle == true { if pressed { shift.toggle() } } else { shift = pressed }
             return
         }
         guard touchSelects else { return }
@@ -230,10 +238,14 @@ final class MapperModel: ObservableObject {
         switch a.type {
         case .shift: return "Shift"
         case .fine: return "Fine"
+        case .keys:
+            let k = (a.keys ?? []).filter { $0.code != Shortcut.none }.map(\.label)
+            return k.isEmpty ? "Keys: not chosen" : k.joined(separator: " / ")
         case .element:
             if let n = a.name, !n.isEmpty { return n }
             let panel = AssignmentEditor.elementPanels.first { $0.0 == a.panel }?.1 ?? "Element"
             return "\(panel) \(a.number ?? 0)"
+        case .menuItem: return a.menuPath?.last ?? "Menu command: not chosen"
         case .resetBall: return "Reset \(PanelLayout.ballNames[a.ball ?? 0].lowercased())"
         case .resetRing: return "Reset \(PanelLayout.ringNames[a.ball ?? 0].lowercased())"
         default:
@@ -246,6 +258,34 @@ final class MapperModel: ObservableObject {
             }
             return a.name ?? "Unknown"
         }
+    }
+
+    // MARK: Apps without Tangent (keyboard only)
+
+    /// Running apps with a Dock icon that don't have a preset yet.
+    var addableApps: [NSRunningApplication] {
+        let taken = Set(store.presets.values.joined().compactMap(\.bundleID))
+        let tangent = Set(store.presets.keys.map { $0.lowercased() })
+        return NSWorkspace.shared.runningApplications.filter { r in
+            guard r.activationPolicy == .regular, let id = r.bundleIdentifier, id != Bundle.main.bundleIdentifier, !taken.contains(id) else { return false }
+            let name = (r.localizedName ?? "").lowercased()
+            return !tangent.contains { name.hasPrefix($0) }  // Tangent apps already have their own presets
+        }
+            .sorted { ($0.localizedName ?? "").localizedStandardCompare($1.localizedName ?? "") == .orderedAscending }
+    }
+
+    func addApp(_ name: String?, _ bundleID: String?) {
+        guard let bundleID else { return }
+        objectWillChange.send()
+        app = store.addApp(name: name ?? bundleID, bundleID: bundleID)
+    }
+
+    func addOtherApp() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.application]
+        panel.directoryURL = URL(fileURLWithPath: "/Applications")
+        guard panel.runModal() == .OK, let url = panel.url, let b = Bundle(url: url) else { return }
+        addApp(FileManager.default.displayName(atPath: url.path).replacingOccurrences(of: ".app", with: ""), b.bundleIdentifier)
     }
 
     // MARK: Presets (name prompts and files)
@@ -476,16 +516,18 @@ struct MapperView: View {
     @ObservedObject var model: MapperModel
     @ObservedObject var store: PresetStore
     @State private var showSensitivity = false
+    @AppStorage("backlight") private var backlight = 100   // read by Panel, for every app
 
     var body: some View {
         VStack(spacing: 0) {
-            toolbar
+            toolbar  // under the title bar: controls in the title bar band don't get clicks
                 .frame(height: MapperWindow.toolbarHeight)
-                .padding(.leading, 84).padding(.trailing, 16)
+                .padding(.leading, 84).padding(.trailing, 12)
             Divider().overlay(Color.white.opacity(0.06))
             HStack(alignment: .top, spacing: 0) {
-                VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 0) {
                     PanelDrawing(model: model)
+                    Spacer(minLength: MapperWindow.footerGap)  // equal space above and below: the row sits centred
                     HStack(spacing: 24) {
                         Toggle("Select a control by touching it on the panel", isOn: $model.touchSelects)
                         Toggle("Show actions on the buttons", isOn: $model.showActions)
@@ -493,9 +535,10 @@ struct MapperView: View {
                         Text("Drag a control onto another to swap them").foregroundStyle(Theme.text2.opacity(0.7))
                     }
                     .font(.callout).foregroundStyle(Theme.text2)
-                    Spacer(minLength: 0)
+                    .frame(height: MapperWindow.footerHeight)
+                    Spacer(minLength: MapperWindow.footerGap)
                 }
-                .padding(20)
+                .padding([.horizontal, .top], 20)
                 .frame(minWidth: 640)
                 ScrollView { inspector.padding(18) }
                     .frame(width: 370)
@@ -514,10 +557,18 @@ struct MapperView: View {
                 ForEach(store.presets.keys.sorted(), id: \.self) { a in
                     Button(a) { model.app = a }
                 }
+                Divider()
+                Menu("Add App") {
+                    ForEach(model.addableApps, id: \.bundleIdentifier) { r in
+                        Button(r.localizedName ?? r.bundleIdentifier ?? "App") { model.addApp(r.localizedName, r.bundleIdentifier) }
+                    }
+                    Divider()
+                    Button("Other…") { model.addOtherApp() }
+                }
             } label: {
                 Text("App: " + (model.app.isEmpty ? "None" : model.app)).font(.system(size: 13, weight: .medium))
             }
-            .menuStyle(.borderlessButton).fixedSize().tint(Color.white.opacity(0.75))
+            .menuStyle(.borderlessButton).fixedSize().tint(Color.white.opacity(0.75)).focusable(false)
             .padding(.horizontal, 10).padding(.vertical, 5)
             .background(RoundedRectangle(cornerRadius: 7).fill(Theme.card))
             .overlay(RoundedRectangle(cornerRadius: 7).stroke(Theme.cardBorder))
@@ -540,7 +591,7 @@ struct MapperView: View {
             } label: {
                 Text("Preset: \(model.profile?.name ?? "None")").font(.system(size: 13, weight: .medium))
             }
-            .menuStyle(.borderlessButton).fixedSize().tint(Color.white.opacity(0.75))
+            .menuStyle(.borderlessButton).fixedSize().tint(Color.white.opacity(0.75)).focusable(false)
             .padding(.horizontal, 10).padding(.vertical, 5)
             .background(RoundedRectangle(cornerRadius: 7).fill(Theme.card))
             .overlay(RoundedRectangle(cornerRadius: 7).stroke(Theme.cardBorder))
@@ -556,7 +607,7 @@ struct MapperView: View {
                                      : UInt32(hex: model.layout).flatMap { modes[$0] } ?? "Mode"))
                         .font(.system(size: 13, weight: .medium))
                 }
-                .menuStyle(.borderlessButton).fixedSize().tint(Color.white.opacity(0.75))
+                .menuStyle(.borderlessButton).fixedSize().tint(Color.white.opacity(0.75)).focusable(false)
                 .padding(.horizontal, 10).padding(.vertical, 5)
                 .background(RoundedRectangle(cornerRadius: 7).fill(Theme.card))
                 .overlay(RoundedRectangle(cornerRadius: 7).stroke(Theme.cardBorder))
@@ -580,12 +631,14 @@ struct MapperView: View {
                 } label: {
                     Text("Balls & rings").font(.system(size: 13, weight: .medium))
                 }
-                .menuStyle(.borderlessButton).fixedSize().tint(Color.white.opacity(0.75))
+                .menuStyle(.borderlessButton).fixedSize().tint(Color.white.opacity(0.75)).focusable(false)
                 .padding(.horizontal, 10).padding(.vertical, 5)
                 .background(RoundedRectangle(cornerRadius: 7).fill(Theme.card))
                 .overlay(RoundedRectangle(cornerRadius: 7).stroke(Theme.cardBorder))
                 .help("Put a whole set on all three balls and rings")
             }
+
+            PanelStatus(connected: model.panelConnected, battery: model.battery)
 
             Picker("", selection: $model.shift) {
                 Text("Normal").tag(false)
@@ -603,19 +656,27 @@ struct MapperView: View {
             }
             .buttonStyle(.plain)
             .focusable(false)   // no focus ring on it when the window opens
-            .help("Overall sensitivity of balls, rings and knobs")
+            .help("\(model.app) sensitivity and panel backlight")
             .popover(isPresented: $showSensitivity, arrowEdge: .bottom) { sensitivity }
         }
     }
 
     private var sensitivity: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Overall sensitivity").font(.headline)
+            Text("\(model.app) sensitivity").font(.headline)
             speed("Balls", model.profile?.ballXSpeed ?? 1) { v in model.edit { $0.ballXSpeed = v; $0.ballYSpeed = v } }
             speed("Rings", model.profile?.ringSpeed ?? 1) { v in model.edit { $0.ringSpeed = v } }
             speed("Knobs", model.profile?.knobSpeed ?? 1) { v in model.edit { $0.knobSpeed = v } }
-            Text("For the whole preset, on top of each control's own sensitivity.")
+            Text("For \(model.app) only, saved in its \(model.profile?.name ?? "current") preset, on top of each control's own sensitivity.")
                 .font(.caption).foregroundStyle(.secondary)
+            Divider()
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Panel backlight").font(.callout.weight(.medium))
+                HStack {
+                    Slider(value: Binding(get: { Double(backlight) }, set: { backlight = Int($0.rounded()) }), in: 0...100)
+                    Text("\(backlight)%").monospacedDigit().frame(width: 44, alignment: .trailing)
+                }
+            }
         }
         .padding(16)
         .frame(width: 360)
@@ -632,7 +693,7 @@ struct MapperView: View {
 
     private var inspector: some View {
         VStack(alignment: .leading, spacing: 14) {
-            if model.controls == nil {
+            if model.controls == nil, model.profile?.keyboardOnly != true, model.app != "DaVinci Resolve" {  // Resolve has no list
                 Card(title: "Parameter list") {
                     Text("Launch \(model.app) once with Panel Hub running so its parameters and actions can be read.")
                         .font(.callout).foregroundStyle(.orange)
@@ -659,6 +720,29 @@ struct MapperView: View {
                 Text("Click a control on the drawing, or touch it on the panel.").foregroundStyle(Theme.text2)
             }
         }
+    }
+}
+
+/// Toolbar: is the panel there, and its battery.
+struct PanelStatus: View {
+    let connected: Bool
+    let battery: (charging: Bool, level: Int)?
+
+    var body: some View {
+        HStack(spacing: 5) {
+            if !connected {
+                Text("No panel").foregroundStyle(Theme.text2)
+            } else if let b = battery {
+                Image(systemName: "battery.\([0, 25, 50, 75, 100].min { abs($0 - b.level) < abs($1 - b.level) }!)percent")
+                    .foregroundStyle(b.level <= 10 && !b.charging ? .red : Theme.text2)
+                Text("\(b.level)%").monospacedDigit()
+                if b.charging { Image(systemName: "bolt.fill").foregroundStyle(.yellow) }
+            } else {
+                Text("Panel connected").foregroundStyle(Theme.text2)
+            }
+        }
+        .font(.system(size: 13, weight: .medium))
+        .help(!connected ? "No Micro Color Panel" : battery.map { "Micro Color Panel battery \($0.level)%" + ($0.charging ? ", charging or plugged in" : ", on battery") } ?? "Micro Color Panel connected")
     }
 }
 
@@ -734,12 +818,36 @@ struct AssignmentEditor: View {
     @ObservedObject var model: MapperModel
 
     private var kinds: [(Assignment.Kind?, String)] {
-        movement
-            ? [(nil, "Nothing"), (.parameter, "Parameter"), (.menu, "Menu (step through)"), (.element, elementTitle)]
-            : [(nil, "Nothing"), (.action, "Action"), (.reset, "Reset a parameter"), (.resetBall, "Reset a ball"),
-               (.resetRing, "Reset a ring"), (.menu, "Menu, next item"), (.mode, "Switch app mode"),
-               (.shift, "Shift (hold)"), (.fine, "Fine (hold)"), (.element, elementTitle)]
+        if model.profile?.keyboardOnly == true {
+            return movement ? [(nil, "Nothing"), (.keys, "Keyboard keys")]
+                : [(nil, "Nothing"), (.keys, "Keyboard shortcut"), (.menuItem, "Menu command"), (.shift, "Shift"), (.fine, "Fine")]
+        }
+        // Only what this app offers: kinds with an empty list are left out (Thomas: "hide empty ones").
+        let c = model.controls, resolve = model.app == "DaVinci Resolve"
+        let params = !(c?.parameters.isEmpty ?? true), menus = !(c?.menus.isEmpty ?? true)
+        var k: [(Assignment.Kind?, String)] = [(nil, "Nothing")]
+        if movement {
+            if params { k.append((.parameter, "\(model.app) parameter")) }
+            if menus { k.append((.menu, "Menu (step through)")) }
+            if resolve { k.append((.element, elementTitle)) }
+            k.append((.keys, "Keyboard keys"))
+        } else {
+            if resolve { k.append((.element, elementTitle)) }
+            if !(c?.actions.isEmpty ?? true) { k.append((.action, "Action")) }
+            if params { k.append((.reset, "Reset")) }
+            if menus { k.append((.menu, "Menu, next item")) }
+            if (c?.modes.count ?? 0) > 1 { k.append((.mode, "Switch app mode")) }
+            k += [(.keys, "Keyboard shortcut"), (.menuItem, "Menu command"), (.shift, "Shift"), (.fine, "Fine")]
+        }
+        // What the control already does stays listed, even if the app's list isn't loaded right now.
+        if let t = Self.group(model.assignment(control)?.type), !k.contains(where: { $0.0 == t }) {
+            k.append((t, t == .element ? elementTitle : t == .reset ? "Reset" : t.rawValue.capitalized))
+        }
+        return k
     }
+
+    /// Reset a parameter / ball / ring share one entry in the Does menu.
+    static func group(_ t: Assignment.Kind?) -> Assignment.Kind? { t == .resetBall || t == .resetRing ? .reset : t }
 
     private var elementTitle: String {
         model.app == "DaVinci Resolve" ? "Resolve action" : movement ? "Element panel control" : "Element panel button"
@@ -749,13 +857,21 @@ struct AssignmentEditor: View {
         let a = model.assignment(control)
         Card(title: title) {
             Picker("Does", selection: Binding<Assignment.Kind?>(
-                get: { a?.type },
-                set: { k in model.set(k.map { Assignment(type: $0) }, for: control) })) {
+                get: { Self.group(a?.type) },
+                set: { k in if k != Self.group(a?.type) { model.set(k.map { Assignment(type: $0) }, for: control) } })) {
                 ForEach(kinds, id: \.1) { Text($0.1).tag($0.0) }
+            }
+            if let a, Self.group(a.type) == .reset {
+                Picker("Resets", selection: Binding(get: { a.type }, set: { t in if t != a.type { model.set(Assignment(type: t), for: control) } })) {
+                    Text("Parameter").tag(Assignment.Kind.reset)
+                    Text("Ball").tag(Assignment.Kind.resetBall)
+                    Text("Ring").tag(Assignment.Kind.resetRing)
+                }
+                .pickerStyle(.segmented)
             }
             if let a {
                 target(a)
-                if movement && (a.type == .parameter || a.type == .menu || a.type == .element) {
+                if movement && [.parameter, .menu, .element, .keys].contains(a.type) {
                     SensitivityRow(value: a.sensitivity ?? 1) { v in
                         var b = a; b.sensitivity = v; model.set(b, for: control)
                     }
@@ -780,7 +896,16 @@ struct AssignmentEditor: View {
         switch a.type {
         case .parameter, .reset:
             ItemPicker(items: (c?.parameters ?? [:]).mapValues(\.name), selected: a.tangentID, savedName: a.name,
-                       placeholder: "Choose a parameter") { set(a, id: $0, name: $1) }
+                       placeholder: "Choose a parameter") { id, name in
+                set(a, id: id, name: name)
+                // A knob's push resets its parameter, unless the push already does something else.
+                if a.type == .parameter, case .knob(let k) = control {
+                    let push = model.assignment(.button(k))
+                    if push == nil || push?.type == .reset {
+                        model.set(Assignment(type: .reset, id: String(format: "0x%08X", id), name: name), for: .button(k))
+                    }
+                }
+            }
         case .action:
             ItemPicker(items: c?.actions ?? [:], selected: a.tangentID, savedName: a.name, placeholder: "Choose an action") { set(a, id: $0, name: $1) }
         case .menu:
@@ -833,14 +958,72 @@ struct AssignmentEditor: View {
                 }
             }
             .font(.caption)
-        case .shift:
-            Text("While held, controls use the Shift layer.").font(.caption).foregroundStyle(Theme.text2)
-        case .fine:
-            Text("While held, everything moves at a quarter of the speed.").font(.caption).foregroundStyle(Theme.text2)
+        case .menuItem:
+            let menus = model.appMenus
+            ItemPicker(items: Dictionary(uniqueKeysWithValues: menus.enumerated().map { (UInt32($0.offset), $0.element.joined(separator: " › ")) }),
+                       selected: menus.firstIndex { $0 == a.menuPath }.map(UInt32.init), savedName: a.name,
+                       placeholder: "Choose a menu item") { i, name in
+                var b = a; b.menuPath = menus[Int(i)]; b.name = name; model.set(b, for: control)
+            }
+            .onAppear { model.loadMenus() }
+            if menus.isEmpty {
+                Text(KeySender.allowed ? "Open \(model.app) to list its menus." : "Allow Panel Hub in Accessibility to read menus.")
+                    .font(.caption).foregroundStyle(Theme.text2)
+            }
+            Text("Works like choosing it in \(model.app)'s menu bar.").font(.caption).foregroundStyle(Theme.text2)
+            if !KeySender.allowed {
+                Button("Allow Panel Hub in Accessibility") {
+                    KeySender.askIfNeeded()
+                    NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
+                }
+                .buttonStyle(.link).font(.caption)
+            }
+        case .keys:
+            if movement {
+                ForEach(0..<2, id: \.self) { n in
+                    HStack {
+                        Text(n == 0 ? "Clockwise" : "Counter-clockwise").foregroundStyle(Theme.text2).frame(width: 128, alignment: .leading)
+                        ShortcutField(shortcut: a.keys.flatMap { $0.indices.contains(n) && $0[n].code != Shortcut.none ? $0[n] : nil }) { setKey($0, at: n, in: a) }
+                    }
+                }
+            } else {
+                ShortcutField(shortcut: a.keys?.first) { setKey($0, at: 0, in: a) }
+                Text("Held for as long as the button is held.").font(.caption).foregroundStyle(Theme.text2)
+            }
+            if !KeySender.allowed {
+                Button("Allow Panel Hub in Accessibility to send keys") {
+                    KeySender.askIfNeeded()
+                    NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
+                }
+                .buttonStyle(.link).font(.caption)
+            }
+        case .shift, .fine:
+            Picker("Works", selection: Binding(get: { a.toggle == true }, set: { v in
+                var b = a; b.toggle = v ? true : nil; model.set(b, for: control)
+            })) {
+                Text("While held").tag(false)
+                Text("On / off with each press").tag(true)
+            }
+            Text(a.type == .shift ? "Controls use the Shift layer while it's on." : "Everything moves at a quarter of the speed while it's on.")
+                .font(.caption).foregroundStyle(Theme.text2)
+            if PanelReport.ledBit[{ if case .button(let i) = control { return i } else { return -1 } }()] != nil {
+                Text("Its light shows when it's on.").font(.caption).foregroundStyle(Theme.text2)
+            }
         }
     }
 
     static let elementPanels = [("tk", "Element Tk"), ("mf", "Element Mf"), ("kb", "Element Kb"), ("bt", "Element Bt")]
+
+    /// Keys are stored [clockwise, counter-clockwise]; a missing one is kept as an empty placeholder.
+    private func setKey(_ s: Shortcut?, at n: Int, in a: Assignment) {
+        var keys = a.keys ?? []
+        while keys.count <= n { keys.append(Shortcut(code: Shortcut.none, mods: 0, label: "")) }
+        keys[n] = s ?? Shortcut(code: Shortcut.none, mods: 0, label: "")
+        while let last = keys.last, last.code == Shortcut.none { keys.removeLast() }
+        var b = a
+        b.keys = keys.isEmpty ? nil : keys
+        model.set(b, for: control)
+    }
 
     private func set(_ a: Assignment, id: UInt32, name: String) {
         var b = a
@@ -878,6 +1061,7 @@ struct ItemPicker: View {
     let choose: (UInt32, String) -> Void
     @State private var open = false
     @State private var search = ""
+    @FocusState private var searchFocused: Bool
 
     var body: some View {
         Button { open = true } label: {
@@ -893,9 +1077,12 @@ struct ItemPicker: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .onAppear { if selected == nil && savedName == nil { DispatchQueue.main.async { open = true } } }  // just picked this kind
         .popover(isPresented: $open, arrowEdge: .leading) {
             VStack(spacing: 8) {
                 TextField("Search", text: $search).textFieldStyle(.roundedBorder)
+                    .focused($searchFocused)
+                    .onAppear { DispatchQueue.main.async { searchFocused = true } }
                 List(filtered, id: \.0) { id, name in
                     Button {
                         choose(id, name)
@@ -924,14 +1111,16 @@ struct ItemPicker: View {
 
 /// Keeps one mapping window, reopened from the menu.
 final class MapperWindow: NSObject, NSWindowDelegate {
-    static let toolbarHeight: CGFloat = 46
+    static let toolbarHeight: CGFloat = 40
+    static let titleBar = NSWindow.frameRect(forContentRect: NSRect(x: 0, y: 0, width: 100, height: 100), styleMask: [.titled]).height - 100
+    static let footerHeight: CGFloat = 22, footerGap: CGFloat = 18
     static let inspectorWidth: CGFloat = 370
     static let minWidth: CGFloat = 1080
 
     /// Window height for a width: the drawing fills the space left of the inspector, no dark margins.
     static func height(forWidth w: CGFloat) -> CGFloat {
         let drawing = (w - inspectorWidth - 40) * PanelLayout.size.height / PanelLayout.size.width
-        return (toolbarHeight + 1 + 20 + drawing + 12 + 22 + 20).rounded()
+        return (titleBar + toolbarHeight + 1 + 20 + drawing + footerGap + footerHeight + footerGap).rounded()  // window frame height
     }
 
     func windowWillResize(_ sender: NSWindow, to size: NSSize) -> NSSize {
@@ -962,19 +1151,19 @@ final class MapperWindow: NSObject, NSWindowDelegate {
             w.center()
             w.setFrameAutosaveName("PanelHubMapper")
             let width = max(w.frame.width, Self.minWidth)   // a saved frame may predate the fixed proportions
-            w.setContentSize(NSSize(width: width, height: Self.height(forWidth: width)))
+            w.setFrame(NSRect(origin: w.frame.origin, size: NSSize(width: width, height: Self.height(forWidth: width))), display: false)
             DockPresence.track(w)
             window = w
             // Delete / Backspace clears the selected control (not while typing in a field).
             // Holding Shift on the keyboard shows the Shift layer while it's held.
             NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] e in
-                guard let self, e.window === self.window, let m = self.model else { return e }
+                guard let self, e.window === self.window, let m = self.model, !ShortcutField.recording else { return e }
                 let held = e.modifierFlags.contains(.shift)
                 if m.shift != held { m.shift = held }
                 return e
             }
             NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
-                guard let self, let w = self.window, e.window === w, e.keyCode == 51 || e.keyCode == 117,
+                guard let self, let w = self.window, e.window === w, e.keyCode == 51 || e.keyCode == 117, !ShortcutField.recording,
                       !(w.firstResponder is NSText) else { return e }
                 self.model?.clearSelected()
                 return nil
@@ -986,6 +1175,7 @@ final class MapperWindow: NSObject, NSWindowDelegate {
         }
         DockPresence.show()
         window?.makeKeyAndOrderFront(nil)
+        DispatchQueue.main.async { [weak self] in self?.window?.makeFirstResponder(nil) }  // nothing highlighted on open
         window?.makeFirstResponder(nil)   // nothing highlighted when it opens
     }
 }

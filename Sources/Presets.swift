@@ -61,6 +61,9 @@ final class PresetStore: ObservableObject {
                 write(p, as: "Default")
             }
         }
+        if presets[Profile.anyApp] == nil {
+            write(Profile(app: Profile.anyApp, layouts: [Profile.defaultLayout: Layout()]), as: "Default")
+        }
         load()
     }
 
@@ -95,6 +98,17 @@ final class PresetStore: ObservableObject {
         write(p, as: name)
     }
 
+    /// A keyboard-only app, matched by bundle ID; starts with one empty preset. Returns the app's preset name.
+    @discardableResult
+    func addApp(name: String, bundleID: String) -> String {
+        if let existing = presets.values.joined().first(where: { $0.bundleID == bundleID }) { return existing.app }
+        var app = name, n = 2
+        while presets[app] != nil { app = "\(name) \(n)"; n += 1 }  // don't clash with a Tangent app's presets
+        write(Profile(app: app, layouts: [Profile.defaultLayout: Layout()], bundleID: bundleID), as: "Default")
+        load()
+        return app
+    }
+
     func select(_ app: String, _ name: String) {
         active[app] = name
         UserDefaults.standard.set(name, forKey: "activePreset.\(app)")
@@ -103,7 +117,8 @@ final class PresetStore: ObservableObject {
     /// New preset: a copy of the current one, or empty.
     func create(_ app: String, named name: String, copy: Bool) {
         let name = uniqueName(app, name)
-        var p = copy ? (current(app) ?? Profile(app: app, layouts: [:])) : Profile(app: app, layouts: [Profile.defaultLayout: Layout()])
+        var p = copy ? (current(app) ?? Profile(app: app, layouts: [:]))
+            : Profile(app: app, layouts: [Profile.defaultLayout: Layout()], bundleID: current(app)?.bundleID)
         p.name = name
         write(p, as: name)
         load()
@@ -145,6 +160,17 @@ final class PresetStore: ObservableObject {
     }
 
     // MARK: Files
+
+    /// A Tangent app with no preset yet starts from a copy of the app whose name starts its own
+    /// ("Livegrade Frontier" from "Livegrade": same Pomfort driver, same controls file).
+    func adopt(_ app: String) {
+        guard !app.isEmpty, presets[app] == nil,
+              let base = presets.keys.filter({ $0 != app && app.lowercased().hasPrefix($0.lowercased()) }).max(by: { $0.count < $1.count }),
+              var p = current(base) else { return }
+        p.app = app
+        write(p, as: p.name ?? "Default")
+        load()
+    }
 
     private func replace(_ p: Profile) {
         guard var list = presets[p.app], let i = list.firstIndex(where: { $0.name == p.name }) else { return }

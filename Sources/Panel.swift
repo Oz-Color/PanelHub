@@ -6,7 +6,12 @@ import IOKit.hid
 final class Panel {
     var onConnect: ((Bool) -> Void)?
     var onEvent: ((PanelEvent) -> Void)?
+    var onBattery: (() -> Void)?
     private(set) var connected = false
+    /// From feature/input report 8 = [charging, level %], charging also true on USB; nil until read.
+    private(set) var battery: (charging: Bool, level: Int)? { didSet { onBattery?() } }
+    /// 0 to 100, set in the mapping window's settings.
+    static var backlight: UInt8 { UInt8(min(100, max(0, UserDefaults.standard.object(forKey: "backlight") as? Int ?? 100))) }
 
     private let manager = IOHIDManagerCreate(kCFAllocatorDefault, IOOptionBits(kIOHIDOptionsTypeNone))
     private var device: IOHIDDevice?
@@ -30,6 +35,9 @@ final class Panel {
         }, me)
         IOHIDManagerScheduleWithRunLoop(manager, CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue)
         IOHIDManagerOpen(manager, IOOptionBits(kIOHIDOptionsTypeNone))
+        NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.feature(3, [Panel.backlight, Panel.backlight])  // no-op while the panel isn't ours
+        }
     }
 
     private func matched(_ dev: IOHIDDevice) {
@@ -43,6 +51,7 @@ final class Panel {
         found = nil
         stopKeepAlive()
         device = nil
+        battery = nil
         setConnected(false)
     }
 
@@ -59,6 +68,7 @@ final class Panel {
             let me = Unmanaged<Panel>.fromOpaque(ctx!).takeUnretainedValue()
             var bytes = Array(UnsafeBufferPointer(start: report, count: length))
             if bytes.first != UInt8(reportID) { bytes.insert(UInt8(reportID), at: 0) }  // macOS may strip the ID
+            if bytes.first == 8 { me.setBattery(bytes) }
             for e in PanelReport.decode(bytes, buttons: &me.buttons) { me.onEvent?(e) }
         }, Unmanaged.passUnretained(self).toOpaque())
         switchOn()
@@ -75,13 +85,39 @@ final class Panel {
         IOHIDDeviceRegisterInputReportCallback(dev, buffer, 128, nil, nil)
         IOHIDDeviceClose(dev, IOOptionBits(kIOHIDOptionsTypeSeizeDevice))
         device = nil
+        battery = nil
         setConnected(false)
     }
 
     private func switchOn() {
         feature(10, [1])       // on / keep-alive: the panel switches off ~60 s after the last one
-        feature(3, [100, 100]) // backlight full
+        feature(3, [Panel.backlight, Panel.backlight])
+        sendLEDs()             // LEDs too: they're lost if the panel ever timed out
+        readBattery()
     }
+
+    private var usb = false
+    private func readBattery() {
+        guard let dev = device else { return }
+        var power = [UInt8](repeating: 0, count: 8), size = CFIndex(power.count)  // feature 7: [7, connection, ...], 0 = Bluetooth
+        if IOHIDDeviceGetReport(dev, kIOHIDReportTypeFeature, 7, &power, &size) == kIOReturnSuccess, size >= 2 {
+            usb = power[power[0] == 7 ? 1 : 0] != 0
+        }
+        var bytes = [UInt8](repeating: 0, count: 8), length = CFIndex(bytes.count)
+        guard IOHIDDeviceGetReport(dev, kIOHIDReportTypeFeature, 8, &bytes, &length) == kIOReturnSuccess else { return }
+        if bytes.first != 8 { bytes.insert(8, at: 0); length += 1 }
+        setBattery(Array(bytes.prefix(length)))
+    }
+
+    private func setBattery(_ bytes: [UInt8]) {  // [8, charging, level]
+        guard bytes.count >= 3, bytes[2] <= 100 else { return }
+        let b = (charging: bytes[1] != 0 || usb, level: Int(bytes[2]))
+        if battery?.charging != b.charging || battery?.level != b.level { battery = b }
+    }
+
+    /// LEDs to light, bit n = LED n (PanelReport.ledBit). Sent only when it changes, and on every keep-alive.
+    var leds: UInt64 = 0 { didSet { if leds != oldValue { sendLEDs() } } }
+    private func sendLEDs() { output(4, (0..<6).map { UInt8(truncatingIfNeeded: leds >> UInt64(8 * $0)) }) }
 
     private func stopKeepAlive() { keepAlive?.invalidate(); keepAlive = nil }
 

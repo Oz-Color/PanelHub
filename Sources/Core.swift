@@ -44,6 +44,9 @@ enum PanelReport {
     static let vendorID = 0x1EDB, productID = 0xDA0F
     static let ballStep: Int32 = 4096   // = 16 raw on the s24 value Bipedal documents
     static let knobStep: Int32 = 360    // 1 count; about 4096 counts per turn (Bipedal)
+    /// Buttons that carry an LED -> LED bit in output report 4 (Bipedal's LED names matched to the button
+    /// labels: Bypass, User, Offset, Disable, the two arrow keys, Play/Wipe Still, H/Lite, Viewer, Cursor).
+    static let ledBit: [Int: Int] = [20: 0, 22: 1, 13: 2, 21: 3, 24: 4, 25: 5, 26: 6, 27: 7, 29: 8, 30: 9, 31: 10]
 
     /// Decode one input report (first byte = report ID). `buttons` keeps the last button mask.
     static func decode(_ r: [UInt8], buttons: inout UInt64) -> [PanelEvent] {
@@ -335,7 +338,7 @@ extension UInt32 {
 
 /// What one control does. Stored in JSON as {"type": "parameter", "id": "0x00033002", ...}.
 struct Assignment: Codable, Equatable {
-    enum Kind: String, Codable { case parameter, reset, resetBall, resetRing, action, menu, mode, shift, fine, element }
+    enum Kind: String, Codable { case parameter, reset, resetBall, resetRing, action, menu, mode, shift, fine, element, keys, menuItem }
     var type: Kind
     var id: String?             // hex Tangent ID for parameter/reset/action/menu/mode
     var ball: Int?              // resetBall / resetRing: resets what ball n (X, Y) or ring n is assigned to
@@ -345,10 +348,22 @@ struct Assignment: Codable, Equatable {
     var sensitivity: Double?    // multiplies the movement, default 1
     var invert: Bool?
     var acceleration: Double?   // 0 = steady; up to 3: fast moves count for more (counts ^ (1 + acceleration))
+    var toggle: Bool?           // shift / fine: one press turns it on, the next off (default: on while held)
     var name: String?           // label only, for humans reading the file
+    var keys: [Shortcut]?       // keys: a button's shortcut; knobs and rings: [clockwise, counter-clockwise]
+    var menuPath: [String]?     // menuItem: the app's menu bar item, by titles ["File", "Export", "ProRes"]
 
     var tangentID: UInt32? { id.flatMap { UInt32(hex: $0) } }
 }
+
+/// A keyboard shortcut: macOS virtual key code, modifier flags (NSEvent/CGEvent bits) and a label.
+struct Shortcut: Codable, Equatable {
+    var code: UInt16; var mods: UInt; var label: String
+    static let none: UInt16 = 0xFFFF  // placeholder: a knob with only its counter-clockwise key set
+}
+
+/// A key the bridge presses or releases in the front app.
+struct KeyPress: Equatable { var shortcut: Shortcut; var down: Bool }
 
 struct Layout: Codable, Equatable {
     var controls: [String: Assignment] = [:]
@@ -362,8 +377,14 @@ struct Profile: Codable, Equatable {
     var ballXSpeed: Double? = nil, ballYSpeed: Double? = nil, ringSpeed: Double? = nil, knobSpeed: Double? = nil
     /// Preset name; it's the file name on disk, so it isn't stored inside the file.
     var name: String? = nil
+    /// Apps that don't speak Tangent: matched to the front app by bundle ID (keyboard only).
+    var bundleID: String? = nil
 
     static let defaultLayout = "default"
+    /// Used when the front app has no preset and no Tangent app is connected.
+    static let anyApp = "Any Other App"
+    /// Keyboard-only presets: no Tangent parameter list.
+    var keyboardOnly: Bool { bundleID != nil || app == Self.anyApp }
 
     /// What a control does in one layout and layer, without falling back (for editing).
     func assignment(_ key: String, layout: String, shift: Bool) -> Assignment? {
@@ -412,6 +433,37 @@ struct Mapper {
     var shiftHeld = 0     // count of held shift buttons
     var fineHeld = 0
     static let fineFactor = 0.25
+    /// Keys to press or release in the front app, from the last handle() calls; the caller sends and clears them.
+    var keyPresses: [KeyPress] = []
+    var menuPresses: [[String]] = []   // menu bar items for the app to press (App does it, through Accessibility)
+    /// Shortcut pressed per button, released with that button even if Shift changed in between.
+    private var heldKeys: [Int: Shortcut] = [:]
+    private var pressed: Set<Int> = []
+    private var keyRemainder: [String: Double] = [:]
+    /// Knobs and rings sending keys: panel counts per key press at sensitivity 1
+    /// (knob ~4096 counts a turn = 32 keys; ring ~300 a turn = 30 keys).
+    static let knobCountsPerKey = 128.0, ringCountsPerKey = 10.0
+
+    /// Which LEDs to light (output report 4 bits): Panel Hub's own state only, since apps don't report
+    /// button states over Tangent. Shift / Fine while on, the button of the current app mode, any LED button while pressed.
+    func leds(profile: Profile, mode: UInt32?) -> UInt64 {
+        let layout = profile.layout(mode: mode)
+        var mask: UInt64 = 0
+        for (button, bit) in PanelReport.ledBit {
+            let a = layout?.controls[Control.button(button).key]
+            let on = pressed.contains(button)
+                || (a?.type == .shift && shiftHeld > 0) || (a?.type == .fine && fineHeld > 0)
+                || (a?.type == .mode && mode != nil && a?.tangentID == mode)
+            if on { mask |= 1 << UInt64(bit) }
+        }
+        return mask
+    }
+
+    /// Release every key still held, e.g. before switching to another app's preset.
+    mutating func releaseKeys() {
+        keyPresses += heldKeys.values.map { KeyPress(shortcut: $0, down: false) }
+        heldKeys = [:]
+    }
 
     /// Acceleration curve: a report with more movement (a faster turn) counts for more than its size, while a
     /// slow move (1 count a report) keeps the plain sensitivity. So: low sensitivity for precision, high acceleration for speed.
@@ -455,13 +507,29 @@ struct Mapper {
         }
         switch event {
         case .button(let i, let pressed):
+            if pressed { self.pressed.insert(i) } else { self.pressed.remove(i) }
             // shift/fine look at the normal layer so releasing works even while shifted
             if let a = layout.controls[Control.button(i).key], a.type == .shift || a.type == .fine {
-                if a.type == .shift { shiftHeld = max(0, shiftHeld + (pressed ? 1 : -1)) }
-                else { fineHeld = max(0, fineHeld + (pressed ? 1 : -1)) }
+                func change(_ n: inout Int) {
+                    if a.toggle == true { if pressed { n = n > 0 ? 0 : 1 } }
+                    else { n = max(0, n + (pressed ? 1 : -1)) }
+                }
+                if a.type == .shift { change(&shiftHeld) } else { change(&fineHeld) }
+                return []
+            }
+            if !pressed, let s = heldKeys.removeValue(forKey: i) {
+                keyPresses.append(KeyPress(shortcut: s, down: false))
                 return []
             }
             guard let a = assignment(.button(i)) else { return [] }
+            if a.type == .menuItem {
+                if pressed, let m = a.menuPath { menuPresses.append(m) }
+                return []
+            }
+            if a.type == .keys {
+                if pressed, let s = a.keys?.first, s.code != Shortcut.none { heldKeys[i] = s; keyPresses.append(KeyPress(shortcut: s, down: true)) }
+                return []
+            }
             if a.type == .element {
                 if a.number == nil, a.page != nil { return pressed ? pageSwitch(for: a) : [] }  // "Open page"
                 guard let p = a.panel.flatMap(Hub.panelID), let n = a.number else { return [] }
@@ -494,6 +562,22 @@ struct Mapper {
             guard let a = assignment(c) else { return [] }
             let sign: Double = a.invert == true ? -1 : 1
             let fine = fineHeld > 0 ? Self.fineFactor : 1
+            if a.type == .keys {
+                let counts: Double, perKey: Double
+                switch c {
+                case .knob: counts = Double(amount) / Double(PanelReport.knobStep); perKey = Self.knobCountsPerKey / (profile.knobSpeed ?? 1)
+                case .ring: counts = Double(amount); perKey = Self.ringCountsPerKey / (profile.ringSpeed ?? 1)
+                default: return []  // balls never send keys
+                }
+                let total = (keyRemainder[c.key] ?? 0) + counts / perKey * (a.sensitivity ?? 1) * Self.boost(counts, a.acceleration) * sign * fine
+                let whole = total.rounded(.towardZero)
+                keyRemainder[c.key] = total - whole
+                guard whole != 0, let keys = a.keys, let s = whole > 0 ? keys.first : keys.dropFirst().first, s.code != Shortcut.none else { return [] }
+                for _ in 0..<min(20, Int(abs(whole))) {  // a wild spin shouldn't fire hundreds of keys
+                    keyPresses += [KeyPress(shortcut: s, down: true), KeyPress(shortcut: s, down: false)]
+                }
+                return []
+            }
             if a.type == .element {
                 // Element encoders take whole counts. Balls: Micro counts match the Ripple's. Rings: the Micro
                 // gives ~300 counts a turn, the Ripple several times more, so x8. Knobs: 4096 a turn, so / 4.
@@ -548,7 +632,7 @@ struct Mapper {
 extension AppControls {
     /// Ready-made sets for all three balls and rings, offered when the app has those wheels.
     static let comboNames: [(title: String, wheels: [String])] = [
-        ("Lift / Gamma / Gain", ["Lift", "Gamma", "Gain"]),
+        ("CDL: Lift / Gamma / Gain", ["Lift", "Gamma", "Gain"]),
         ("CDL: Offset / Power / Slope", ["CDL Offset", "CDL Power", "CDL Slope"]),
     ]
 

@@ -40,12 +40,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         store.prepare()
         Updater.shared.start()
 
-        panel.onConnect = { [weak self] _ in self?.update() }
+        panel.onConnect = { [weak self] c in self?.panelChanged(c) }
         panel.onEvent = { [weak self] e in self?.route(e) }
+        panel.onBattery = { [weak self] in self?.refreshIcon() }  // tooltip; the menu reads it when opened
         hub.onChange = { [weak self] in self?.linksChanged() }
         NSWorkspace.shared.notificationCenter.addObserver(
             self, selector: #selector(appActivated(_:)), name: NSWorkspace.didActivateApplicationNotification, object: nil)
         update()
+        if CommandLine.arguments.contains("--mapping") { openMapper() }  // open -a "Panel Hub" --args --mapping
     }
 
     func applicationWillTerminate(_ n: Notification) {
@@ -56,9 +58,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: State
 
-    /// Take over from Tangent Hub only while the panel is plugged in and we're not paused.
+    /// A panel that drops for a moment (Bluetooth, Mac sleep) keeps the Hub ours this long: restarting it
+    /// disconnects Livegrade, which never reconnects by itself.
+    static let dropGrace: TimeInterval = 20
+    private var dropTimer: Timer?
+
+    private func panelChanged(_ connected: Bool) {
+        dropTimer?.invalidate()
+        dropTimer = nil
+        if !connected && hub.running && !paused {
+            dropTimer = Timer.scheduledTimer(withTimeInterval: Self.dropGrace, repeats: false) { [weak self] _ in
+                self?.dropTimer = nil
+                self?.update()
+            }
+        }
+        update()
+    }
+
+    /// Take over from Tangent Hub only while the panel is plugged in (or just dropped) and we're not paused.
     private func update() {
-        let wanted = panel.connected && !paused
+        let wanted = (panel.connected || dropTimer != nil) && !paused
         if wanted && !hub.running {
             Handoff.takeOver()
             hub.start()
@@ -72,32 +91,73 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func linksChanged() {
+        hub.links.forEach { store.adopt($0.name) }
         mapperWindow.model?.refreshControls()
         if let a = activeLink, !hub.links.contains(where: { $0 === a }) { activeLink = nil }
         if activeLink == nil { activeLink = frontmostLink() ?? hub.links.last }
         refreshIcon()
+        refreshLEDs()  // e.g. the app changed mode
     }
 
     /// The real Hub follows the frontmost app; keep the last one when an unconnected app comes forward.
     @objc private func appActivated(_ n: Notification) {
-        if let l = frontmostLink() { activeLink = l; mapper = Mapper(); refreshIcon() }
+        if let l = frontmostLink() { activeLink = l; refreshIcon() }
+        refreshLEDs()
+    }
+
+    private func refreshLEDs() {
+        let t = paused ? nil : target()
+        panel.leds = t.map { mapper.leds(profile: $0.profile, mode: $0.link?.mode) } ?? 0
     }
 
     private func frontmostLink() -> AppLink? {
         guard let name = NSWorkspace.shared.frontmostApplication?.localizedName?.lowercased() else { return nil }
         // shortcut: matched by name (no PID on a TCP peer); fine while app names start with their Tangent name
-        return hub.links.last { !$0.name.isEmpty && name.hasPrefix($0.name.lowercased()) }
+        // the longest name that matches: "Livegrade Frontier" before "Livegrade"
+        return hub.links.filter { !$0.name.isEmpty && name.hasPrefix($0.name.lowercased()) }.max { $0.name.count < $1.name.count }
     }
+
+    /// Which preset the panel drives (agreed 2026-12-01): the front app's own preset; else the last Tangent
+    /// app that was in front; "Any Other App" only when no Tangent app is connected.
+    private func target() -> (profile: Profile, link: AppLink?)? {
+        let link = hub.running ? activeLink : nil
+        if let l = link, l === frontmostLink(), let p = profiles[l.name] { return (p, l) }
+        if let id = NSWorkspace.shared.frontmostApplication?.bundleIdentifier,
+           let p = profiles.values.first(where: { $0.bundleID == id }) { return (p, nil) }
+        if let l = link { return profiles[l.name].map { ($0, l) } }
+        return profiles[Profile.anyApp].map { ($0, nil) }
+    }
+    private var lastTarget: String?
 
     private func route(_ e: PanelEvent) {
         if mapperWindow.isVisible { mapperWindow.model?.touched(e) }
-        guard let link = activeLink, let profile = profiles[link.name] else { return }
-        for msg in mapper.handle(e, profile: profile, mode: link.mode, controls: link.controls) { link.send(msg) }
+        let t = paused ? nil : target()
+        if t?.profile.app != lastTarget {  // another app's preset: let go of its keys, start clean
+            mapper.releaseKeys()
+            sendKeys()
+            mapper = Mapper()
+            lastTarget = t?.profile.app
+        }
+        guard let t else { panel.leds = 0; return }
+        for msg in mapper.handle(e, profile: t.profile, mode: t.link?.mode, controls: t.link?.controls) { t.link?.send(msg) }
+        sendKeys()
+        panel.leds = mapper.leds(profile: t.profile, mode: t.link?.mode)
+    }
+
+    private func sendKeys() {
+        mapper.keyPresses.forEach(KeySender.post)
+        mapper.keyPresses = []
+        if !mapper.menuPresses.isEmpty, let app = lastTarget.flatMap({ profiles[$0] }).flatMap(AppMenus.running) {
+            mapper.menuPresses.forEach { AppMenus.press($0, in: app) }
+        }
+        mapper.menuPresses = []
     }
 
     // MARK: Menu bar
 
     private func refreshIcon() {
+        mapperWindow.model?.panelConnected = panel.connected
+        mapperWindow.model?.battery = panel.battery
         guard let button = statusItem?.button else { return }
         let appOn = activeLink != nil && hub.running
         button.image = Self.icon(color: appOn ? .systemGreen : nil)
@@ -142,14 +202,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
-        // Compact status header, with Quit as a power icon in its corner.
+        // Compact status header, with a pause / resume button in its corner.
         let header = NSMenuItem()
-        let mode = activeLink?.mode.flatMap { activeLink?.controls?.modes[$0] }
+        let t = target()  // what the panel drives right now, keyboard-only apps included
+        let mode = t?.link?.mode.flatMap { t?.link?.controls?.modes[$0] }
+        let app = t?.profile.app ?? activeLink?.name
         let view = NSHostingView(rootView: MenuHeader(
             panel: panel.connected, paused: paused, running: hub.running,
-            app: activeLink?.name, mode: mode, preset: activeLink.flatMap { store.current($0.name)?.name },
-            others: hub.links.filter { $0 !== activeLink && !$0.name.isEmpty }.map(\.name),
-            quit: { NSApp.terminate(nil) }))
+            app: app, mode: mode, preset: app.flatMap { store.current($0)?.name },
+            others: hub.links.filter { !$0.name.isEmpty && $0.name != app }.map(\.name),
+            battery: panel.battery,
+            togglePause: { [weak self] in self?.paused.toggle(); menu.cancelTracking() }))
         view.frame.size = view.fittingSize
         header.view = view
         menu.addItem(header)
@@ -166,18 +229,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if hub.links.contains(where: { $0.name == "DaVinci Resolve" }) {
             menu.addItem(withTitle: learning ?? "Learn Resolve Actions", action: learning == nil ? #selector(learnResolve) : nil, keyEquivalent: "")
         }
-        let pause = menu.addItem(withTitle: "Pause", action: #selector(togglePause), keyEquivalent: "")
-        pause.state = paused ? .on : .off
-        pause.toolTip = "Give the panels back to Tangent Hub"
         let login = menu.addItem(withTitle: "Open at Login", action: #selector(toggleLogin), keyEquivalent: "")
         login.state = SMAppService.mainApp.status == .enabled ? .on : .off
         menu.addItem(.separator())
         menu.addItem(withTitle: "Check for Updates…", action: #selector(checkForUpdates), keyEquivalent: "")
         menu.addItem(withTitle: "About Panel Hub", action: #selector(openAbout), keyEquivalent: "")
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "Quit Panel Hub", action: #selector(quit), keyEquivalent: "q")
         for item in menu.items where item.action != nil { item.target = self }
     }
 
-    @objc private func togglePause() { paused.toggle() }
+    @objc private func quit() { NSApp.terminate(nil) }
 
     /// Status of a running "Learn Resolve Actions", shown in its menu item; nil when idle.
     private var learning: String?
@@ -197,8 +259,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             alert.runModal()
         }
     }
+    /// The preset the panel drives right now (keyboard-only apps included), for opening Mapping on it.
     private var currentProfileName: String {
-        activeLink.map(\.name).flatMap { profiles[$0] != nil ? $0 : nil } ?? profiles.keys.sorted().first ?? ""
+        target()?.profile.app ?? activeLink.map(\.name).flatMap { profiles[$0] != nil ? $0 : nil } ?? profiles.keys.sorted().first ?? ""
     }
     @objc private func openAbout() { About.show() }
     @MainActor @objc private func installUpdate() { Updater.shared.install() }
@@ -219,19 +282,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if alert.runModal() == .alertFirstButtonReturn { updater.install() }
         }
     }
-    @objc private func openMapper() { mapperWindow.show(store: store, app: currentProfileName) }
+    @objc private func openMapper() { mapperWindow.show(store: store, app: currentProfileName); refreshIcon() }
     @objc private func toggleLogin() {
         if SMAppService.mainApp.status == .enabled { try? SMAppService.mainApp.unregister() }
         else { try? SMAppService.mainApp.register() }
     }
 }
 
-/// Top of the menu bar menu: panel and app status in two short lines, Quit as a power icon.
+/// Top of the menu bar menu: panel and app status in two short lines, with a pause / resume button.
 struct MenuHeader: View {
     let panel: Bool, paused: Bool, running: Bool
     let app: String?, mode: String?, preset: String?
     let others: [String]
-    let quit: () -> Void
+    let battery: (charging: Bool, level: Int)?
+    let togglePause: () -> Void
 
     private var dot: Color { !panel ? .gray : paused ? .orange : app != nil ? .green : .white }
     private var status: String {
@@ -246,11 +310,12 @@ struct MenuHeader: View {
                 Circle().fill(dot).frame(width: 8, height: 8)
                 Text(status).font(.system(size: 13, weight: .semibold))
                 Spacer(minLength: 12)
-                Button(action: quit) {
-                    Image(systemName: "power").font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
+                Button(action: togglePause) {
+                    Image(systemName: paused ? "play.fill" : "pause.fill").font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
-                .help("Quit Panel Hub")
+                .focusable(false)  // not highlighted when the menu opens
+                .help(paused ? "Resume: take the panel back from Tangent Hub" : "Pause: give the panel back to Tangent Hub")
             }
             if let app, !paused, panel {
                 Text([app, mode, preset.map { "\($0) preset" }].compactMap { $0 }.joined(separator: "  ·  "))
@@ -261,6 +326,13 @@ struct MenuHeader: View {
                 Text("Also connected: " + others.joined(separator: ", "))
                     .font(.system(size: 11)).foregroundStyle(.tertiary)
                     .padding(.leading, 15)
+            }
+            if let battery {
+                HStack(spacing: 3) {
+                    Text("Battery \(battery.level)%")
+                    if battery.charging { Image(systemName: "bolt.fill").foregroundStyle(.yellow).help("Charging or plugged in") }
+                }
+                .font(.system(size: 11)).foregroundStyle(.tertiary).padding(.leading, 15)
             }
         }
         .padding(.horizontal, 14).padding(.vertical, 8)
