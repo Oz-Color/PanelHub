@@ -151,3 +151,14 @@ Order: keyboard shortcuts, then LEDs, then on-screen overlay, then Silverstack X
 - Keyboard shortcut on a held button repeats like a keyboard key (KeySender, the Mac's key repeat delay and rate, autorepeat flag). Repeats stop when the panel disconnects or Panel Hub pauses.
 - Wheel speed: a button kind (`speed`, `ball` = wheel or nil for all, `speed` factor, default x2, toggle by default) that multiplies its wheel's ball and ring, on top of Fine. LED while on.
 - Light All LEDs: menu bar menu item shown only while Option is held, for testing (all 48 bits of report 4). Not saved.
+
+## Handover (4 Dec 2026): where things stand
+
+Work moves to Thomas's Mac Studio. Clone github.com/Oz-Color/PanelHub there; this file is the whole context (memory from the old Mac doesn't follow).
+- Not yet tried on the real panel: wheel speed, key repeat, Mapping undo, Shift lock, Light All LEDs (all from 4 Dec). Ask Thomas how they feel before tuning.
+- Silverstack starter preset: built, not yet tested with Silverstack XT.
+- Stream Deck: part 1 (plugin + Remote port 64247) built, install from the menu, not tested on real decks. Part 2 (Micro buttons firing Stream Deck actions through the MCP Deck) not built: the spike found Stream Deck 7.6.1 has the MCP Deck built in on a local socket, but it was switched off; waiting on Thomas to turn it on and put a test action on it. Plan: ~/.claude/plans on the old Mac, summary in the "Stream Deck" commits.
+- Building on the Mac Studio: build.sh signs with the first "Developer ID Application" identity in the keychain, else Apple Development, else ad hoc. For a notarized `build.sh dmg`, export the Oz Color Shop Developer ID certificate (with its private key) from the old Mac's keychain and run `xcrun notarytool store-credentials oz-color-notary` once.
+- Presets and settings live in ~/Library/Application Support/Panel Hub and UserDefaults (fr.oz-color.tangentemulator); they don't travel with the repo. Use Export / Import in Mapping.
+- After every install, relaunch Livegrade (it never reconnects to a restarted Hub).
+- Replies to Thomas: no bold, no em dashes. Commit or push only when he asks.
