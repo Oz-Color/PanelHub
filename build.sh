@@ -45,9 +45,12 @@ cp Resources/AppIcon.icns Resources/OzColor-*.png "Resources/Resolve pages.json"
 /bin/rm -f build/PanelHub.streamDeckPlugin
 (cd StreamDeck && ditto -c -k --norsrc --noextattr --keepParent fr.oz-color.panelhub.sdPlugin ../build/PanelHub.streamDeckPlugin)
 cp build/PanelHub.streamDeckPlugin "$APP/Contents/Resources/"
-# Signing identity: SIGN_ID if set, else Developer ID Application, else Apple Development, else ad hoc.
+# Signing identity: SIGN_ID if set, else Developer ID Application, else Apple Development, else the self-signed
+# "Panel Hub Local Signing" (made on the Mac Studio, 4 Dec 2026, so Accessibility survives rebuilds; not for releases),
+# else ad hoc.
 SIGN_ID="${SIGN_ID:-$(security find-identity -v -p codesigning | grep -m1 -o '"Developer ID Application: [^"]*"' | tr -d '"' || true)}"
 SIGN_ID="${SIGN_ID:-$(security find-identity -v -p codesigning | grep -m1 -o '"Apple Development: [^"]*"' | tr -d '"' || true)}"
+SIGN_ID="${SIGN_ID:-$(security find-identity -p codesigning | grep -m1 -o '"Panel Hub Local Signing"' | tr -d '"' || true)}"
 case "$SIGN_ID" in
   "Developer ID Application:"*) OPTS=(--options runtime --timestamp) ;;
   "")                           OPTS=(); SIGN_ID=- ;;
