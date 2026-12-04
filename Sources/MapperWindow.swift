@@ -134,7 +134,9 @@ final class MapperModel: ObservableObject {
     let store: PresetStore
     @Published var app: String { didSet { layout = Profile.defaultLayout; refreshControls() } }
     @Published var layout = Profile.defaultLayout
-    @Published var shift = false
+    /// Shift layer shown. Follows the bridge's Shift (and its LED) when the bridge drives this app.
+    @Published var shift = false { didSet { if shift != oldValue { onShift?(shift) } } }
+    var onShift: ((Bool) -> Void)?
     @Published var selected: Spot? = .ball(0)
     @Published var touchSelects = true
     @Published var showActions = UserDefaults.standard.bool(forKey: "mapper.showActions") {
@@ -223,11 +225,14 @@ final class MapperModel: ObservableObject {
     }
 
     /// A touch on the real panel selects that control (presses, or clear movement).
-    func touched(_ e: PanelEvent) {
-        // Holding the panel's own Shift button shows the Shift layer while it's held.
+    /// bridgeShift: whether the bridge's Shift is on after this event, when it drives this same app.
+    func touched(_ e: PanelEvent, bridgeShift: Bool? = nil) {
+        // The panel's own Shift button: show the layer the panel is really in (Thomas, 4 Dec 2026: toggling
+        // it from Normal while Mapping showed Shift used to leave the two the wrong way round).
         if case .button(let i, let pressed) = e,
            let a = profile?.assignment(Control.button(i).key, layout: layout, shift: false), a.type == .shift {
-            if a.toggle == true { if pressed { shift.toggle() } } else { shift = pressed }
+            if let on = bridgeShift { shift = on }
+            else if a.toggle == true { if pressed { shift.toggle() } } else { shift = pressed }
             return
         }
         guard touchSelects else { return }
@@ -281,6 +286,7 @@ final class MapperModel: ObservableObject {
     /// Name of what a control does, for labels and the on-screen overlay. Never an ID.
     static func label(_ a: Assignment?, controls: AppControls?) -> String? {
         guard let a else { return nil }
+        if let t = a.title?.trimmingCharacters(in: .whitespaces), !t.isEmpty { return t }
         switch a.type {
         case .shift: return "Shift"
         case .fine: return "Fine"
@@ -942,7 +948,9 @@ struct AssignmentEditor: View {
             Picker("Does", selection: Binding<Assignment.Kind?>(
                 get: { Self.group(a?.type) },
                 set: { k in if k != Self.group(a?.type) {
-                    model.set(k.map { $0 == .speed ? Assignment(type: .speed, toggle: true) : Assignment(type: $0) }, for: control)
+                    var b = k.map { $0 == .speed ? Assignment(type: .speed, toggle: true) : Assignment(type: $0) }
+                    b?.title = a?.title   // the button keeps its display name
+                    model.set(b, for: control)
                 } })) {
                 ForEach(kinds, id: \.1) { Text($0.1).tag($0.0) }
             }
@@ -956,6 +964,16 @@ struct AssignmentEditor: View {
             }
             if let a {
                 target(a)
+                if !movement {
+                    HStack {
+                        Text("Display name").foregroundStyle(Theme.text2)
+                        TextField(Self.label(a, without: true, controls: model.controls), text: Binding(get: { a.title ?? "" }, set: { v in
+                            var b = a; b.title = v.isEmpty ? nil : v; model.set(b, for: control)
+                        }))
+                        .textFieldStyle(.roundedBorder)
+                    }
+                    .help("Shown on the drawing and the on-screen label instead of the action's name. Leave empty for the action's name.")
+                }
                 if movement && [.parameter, .menu, .element, .keys].contains(a.type) {
                     SensitivityRow(value: a.sensitivity ?? 1) { v in
                         var b = a; b.sensitivity = v; model.set(b, for: control)
@@ -1125,6 +1143,12 @@ struct AssignmentEditor: View {
                 Text("Its light shows when it's on.").font(.caption).foregroundStyle(Theme.text2)
             }
         }
+    }
+
+    /// The action's own name, ignoring any display name (placeholder of the Display name field).
+    static func label(_ a: Assignment, without: Bool, controls: AppControls?) -> String {
+        var b = a; b.title = nil
+        return MapperModel.label(b, controls: controls) ?? ""
     }
 
     static let elementPanels = [("tk", "Element Tk"), ("mf", "Element Mf"), ("kb", "Element Kb"), ("bt", "Element Bt")]

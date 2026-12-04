@@ -150,6 +150,8 @@ Order: keyboard shortcuts, then LEDs, then on-screen overlay, then Silverstack X
 - Mapping keyboard Shift: a tap of Shift alone locks / unlocks the Shift layer (was: shown while held). Cmd (peek) no longer drops it.
 - Keyboard shortcut on a held button repeats like a keyboard key (KeySender, the Mac's key repeat delay and rate, autorepeat flag). Repeats stop when the panel disconnects or Panel Hub pauses.
 - Wheel speed: a button kind (`speed`, `ball` = wheel or nil for all, `speed` factor, default x2, toggle by default) that multiplies its wheel's ball and ring, on top of Fine. LED while on.
+- Display name: a button (or knob push) can carry Assignment.title, shown instead of the action's name on the drawing and the on-screen label; display only, kept when the kind changes.
+- One Shift state: while Mapping shows the app the bridge drives, Mapping's Shift layer, the bridge's Shift and the panel's Shift LED always agree, whichever changes it (panel button, toolbar switch, Shift key tap, Stream Deck). App.syncMapperShift / mapperShifted. Before, Mapping toggled its own and could end up reversed.
 - Light All LEDs: menu bar menu item shown only while Option is held, for testing (all 48 bits of report 4). Not saved.
 
 ## Handover (4 Dec 2026): where things stand

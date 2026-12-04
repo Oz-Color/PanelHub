@@ -119,6 +119,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if mapperWindow.isVisible, let m = mapperWindow.model, m.app != lastFrontProfile, !lastFrontProfile!.isEmpty {
             m.app = lastFrontProfile!
         }
+        syncMapperShift()
     }
     /// The preset the panel drove when another app was last in front, for opening Mapping from Panel Hub itself.
     private var lastFrontProfile: String?
@@ -148,7 +149,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var lastTarget: String?
 
     private func route(_ e: PanelEvent) {
-        if mapperWindow.isVisible { mapperWindow.model?.touched(e) }
         let t = paused ? nil : target()
         if t?.profile.app != lastTarget {  // another app's preset: let go of its keys, start clean
             mapper.releaseKeys()
@@ -156,13 +156,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             mapper = Mapper()
             lastTarget = t?.profile.app
         }
-        guard let t else { panel.leds = 0; return }
+        guard let t else { panel.leds = 0; touchMapper(e, nil); return }
         for msg in mapper.handle(e, profile: t.profile, mode: t.link?.mode, controls: t.link?.controls) { t.link?.send(msg) }
+        touchMapper(e, t.profile.app)
         // Keys land in the front app: no new presses when the preset is a Tangent app in the background
         if t.link != nil && t.link !== frontmostLink() { mapper.keyPresses.removeAll { $0.down } }
         sendKeys()
         panel.leds = mapper.leds(profile: t.profile, mode: t.link?.mode)
         showOverlay(e, t)
+    }
+
+    /// One Shift state (Thomas, 4 Dec 2026): Mapping's Shift layer, the bridge's Shift and the panel's Shift LED
+    /// always agree, while Mapping shows the app the panel drives.
+    private func drivesMapperApp() -> Bool {
+        guard mapperWindow.isVisible, let m = mapperWindow.model, let t = paused ? nil : target() else { return false }
+        return t.profile.app == m.app
+    }
+
+    /// Bridge to Mapping.
+    private func syncMapperShift() {
+        guard drivesMapperApp(), let m = mapperWindow.model, m.shift != (mapper.shiftHeld > 0) else { return }
+        m.shift = mapper.shiftHeld > 0
+    }
+
+    /// Mapping to bridge (toolbar switch, Shift key tap): the bridge's controls and the LED follow.
+    private func mapperShifted(_ on: Bool) {
+        guard drivesMapperApp(), (mapper.shiftHeld > 0) != on else { return }
+        if target()?.profile.app != lastTarget {  // same reset route() does for a new preset
+            mapper.releaseKeys(); sendKeys(); mapper = Mapper(); lastTarget = target()?.profile.app
+        }
+        mapper.shiftHeld = on ? 1 : 0
+        refreshLEDs()
+    }
+
+    /// A touch selects the control in Mapping. When the bridge drives the app shown there, Mapping's
+    /// Shift layer follows the bridge's own Shift.
+    private func touchMapper(_ e: PanelEvent, _ driven: String?) {
+        guard mapperWindow.isVisible, let m = mapperWindow.model else { return }
+        m.touched(e, bridgeShift: driven == m.app ? mapper.shiftHeld > 0 : nil)
     }
 
     /// Name of the touched control in the on-screen pill (presses and moves).
@@ -312,6 +343,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case "Shift":
             mapper.shiftHeld = mapper.shiftHeld > 0 ? 0 : 1
             refreshLEDs()
+            syncMapperShift()
             return ["ok": true, "on": mapper.shiftHeld > 0]
         case "Fine":
             mapper.fineHeld = mapper.fineHeld > 0 ? 0 : 1
@@ -453,6 +485,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func openMapper() {
         let fromSelf = NSWorkspace.shared.frontmostApplication?.bundleIdentifier == Bundle.main.bundleIdentifier
         mapperWindow.show(store: store, app: fromSelf ? lastFrontProfile ?? currentProfileName : currentProfileName)
+        mapperWindow.model?.onShift = { [weak self] on in self?.mapperShifted(on) }
+        syncMapperShift()
         refreshIcon()
     }
 }

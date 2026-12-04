@@ -354,6 +354,7 @@ struct Assignment: Codable, Equatable {
     var keys: [Shortcut]?       // keys: a button's shortcut; knobs and rings: [clockwise, counter-clockwise]
     var menuPath: [String]?     // menuItem: the app's menu bar item, by titles ["File", "Export", "ProRes"]
     var speed: Double?          // speed: how much faster (2) or slower (0.5) the wheel's ball and ring move while on
+    var title: String?          // custom name shown in Mapping and the on-screen label instead of the action's (display only)
 
     var tangentID: UInt32? { id.flatMap { UInt32(hex: $0) } }
 }
