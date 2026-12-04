@@ -91,6 +91,7 @@ enum PanelLayout {
     static let ballCenters: [CGPoint] = [CGPoint(x: 431, y: 572), CGPoint(x: 816, y: 572), CGPoint(x: 1200, y: 572)]
     static let ballNames = ["Left ball", "Middle ball", "Right ball"]
     static let ringNames = ["Left ring", "Middle ring", "Right ring"]
+    static let wheelNames = ["Left wheel", "Middle wheel", "Right wheel"]
 
     struct Key { let index: Int; let label: String; let x: CGFloat; let y: CGFloat; var width: CGFloat = 72 }
     static let buttons: [Key] = [
@@ -173,13 +174,46 @@ final class MapperModel: ObservableObject {
     func assignment(_ c: Control) -> Assignment? { profile?.assignment(c.key, layout: layout, shift: shift) }
 
     func set(_ a: Assignment?, for c: Control) {
-        objectWillChange.send()
-        store.update(app) { $0.assign(a, to: c.key, layout: layout, shift: shift) }
+        edit { $0.assign(a, to: c.key, layout: layout, shift: shift) }
     }
 
     func edit(_ change: (inout Profile) -> Void) {
+        remember()
         objectWillChange.send()
         store.update(app, change)
+    }
+
+    // MARK: Undo (Cmd-Z, Cmd-Shift-Z)
+
+    /// Earlier versions of the presets edited here. Edits less than 0.7 s apart on one preset
+    /// (a slider drag, a kind and its knob push) are one step.
+    private var undoStack: [Profile] = [], redoStack: [Profile] = []
+    private var lastEdit = (at: Date.distantPast, preset: "")
+
+    private func remember() {
+        guard let p = profile, let name = p.name else { return }
+        let preset = p.app + "/" + name
+        if Date().timeIntervalSince(lastEdit.at) > 0.7 || lastEdit.preset != preset {
+            undoStack.append(p)
+            if undoStack.count > 200 { undoStack.removeFirst() }
+        }
+        lastEdit = (Date(), preset)
+        redoStack = []
+    }
+
+    func undo() { step(back: true) }
+    func redo() { step(back: false) }
+
+    /// Put back the last saved version, keeping the current one for the other direction.
+    private func step(back: Bool) {
+        guard let old = back ? undoStack.popLast() : redoStack.popLast(), let name = old.name else { return }
+        if store.current(old.app)?.name != name { store.select(old.app, name) }
+        guard let now = store.current(old.app), now.name == name else { return }  // that preset was deleted or renamed
+        if back { redoStack.append(now) } else { undoStack.append(now) }
+        if app != old.app { app = old.app }
+        objectWillChange.send()
+        store.update(old.app) { $0 = old }
+        lastEdit = (.distantPast, "")
     }
 
     /// Remove whatever the selected control does (a knob: its turn and its push; a ball: both axes).
@@ -250,6 +284,7 @@ final class MapperModel: ObservableObject {
         switch a.type {
         case .shift: return "Shift"
         case .fine: return "Fine"
+        case .speed: return "\(a.ball.map { PanelLayout.wheelNames[$0] } ?? "All wheels") ×\(String(format: "%g", a.speed ?? Mapper.wheelSpeedDefault))"
         case .keys:
             let k = (a.keys ?? []).filter { $0.code != Shortcut.none }.map(\.label)
             return k.isEmpty ? "Keys: not chosen" : k.joined(separator: " / ")
@@ -546,7 +581,7 @@ struct MapperView: View {
                         Toggle("Select a control by touching it on the panel", isOn: $model.touchSelects)
                         Toggle("Show actions on the buttons", isOn: $model.showActions)
                         Spacer()
-                        Text("Drag to swap  ·  Hold ⌘ for the panel's own labels").foregroundStyle(Theme.text2.opacity(0.7))
+                        Text("Drag to swap  ·  ⇧ locks Shift  ·  Hold ⌘ for the panel's own labels  ·  ⌘Z undo").foregroundStyle(Theme.text2.opacity(0.7))
                     }
                     .font(.callout).foregroundStyle(Theme.text2)
                     .frame(height: MapperWindow.footerHeight)
@@ -868,7 +903,7 @@ struct AssignmentEditor: View {
     private var kinds: [(Assignment.Kind?, String)] {
         if model.profile?.keyboardOnly == true {
             return movement ? [(nil, "Nothing"), (.keys, "Keyboard keys")]
-                : [(nil, "Nothing"), (.keys, "Keyboard shortcut"), (.menuItem, "Menu command"), (.shift, "Shift"), (.fine, "Fine")]
+                : [(nil, "Nothing"), (.keys, "Keyboard shortcut"), (.menuItem, "Menu command"), (.shift, "Shift"), (.fine, "Fine"), (.speed, "Wheel speed")]
         }
         // Only what this app offers: kinds with an empty list are left out (Thomas: "hide empty ones").
         let c = model.controls, resolve = model.app == "DaVinci Resolve"
@@ -885,7 +920,7 @@ struct AssignmentEditor: View {
             if params { k.append((.reset, "Reset")) }
             if menus { k.append((.menu, "Menu, next item")) }
             if (c?.modes.count ?? 0) > 1 { k.append((.mode, "Switch app mode")) }
-            k += [(.keys, "Keyboard shortcut"), (.menuItem, "Menu command"), (.shift, "Shift"), (.fine, "Fine")]
+            k += [(.keys, "Keyboard shortcut"), (.menuItem, "Menu command"), (.shift, "Shift"), (.fine, "Fine"), (.speed, "Wheel speed")]
         }
         // What the control already does stays listed, even if the app's list isn't loaded right now.
         if let t = Self.group(model.assignment(control)?.type), !k.contains(where: { $0.0 == t }) {
@@ -906,7 +941,9 @@ struct AssignmentEditor: View {
         Card(title: title) {
             Picker("Does", selection: Binding<Assignment.Kind?>(
                 get: { Self.group(a?.type) },
-                set: { k in if k != Self.group(a?.type) { model.set(k.map { Assignment(type: $0) }, for: control) } })) {
+                set: { k in if k != Self.group(a?.type) {
+                    model.set(k.map { $0 == .speed ? Assignment(type: .speed, toggle: true) : Assignment(type: $0) }, for: control)
+                } })) {
                 ForEach(kinds, id: \.1) { Text($0.1).tag($0.0) }
             }
             if let a, Self.group(a.type) == .reset {
@@ -1033,7 +1070,7 @@ struct AssignmentEditor: View {
                 }
             } else {
                 ShortcutField(shortcut: a.keys?.first) { setKey($0, at: 0, in: a) }
-                Text("Held for as long as the button is held.").font(.caption).foregroundStyle(Theme.text2)
+                Text("Held for as long as the button is held, and repeats like a keyboard key.").font(.caption).foregroundStyle(Theme.text2)
             }
             if !KeySender.allowed {
                 Button("Allow Panel Hub in Accessibility to send keys") {
@@ -1042,7 +1079,26 @@ struct AssignmentEditor: View {
                 }
                 .buttonStyle(.link).font(.caption)
             }
-        case .shift, .fine:
+        case .shift, .fine, .speed:
+            if a.type == .speed {
+                Picker("Wheel", selection: Binding(get: { a.ball ?? -1 }, set: { v in
+                    var b = a; b.ball = v < 0 ? nil : v; model.set(b, for: control)
+                })) {
+                    ForEach(0..<3, id: \.self) { Text(PanelLayout.wheelNames[$0]).tag($0) }
+                    Text("All wheels").tag(-1)
+                }
+                let speed = a.speed ?? Mapper.wheelSpeedDefault
+                HStack {
+                    Text("Speed").foregroundStyle(Theme.text2)
+                    Slider(value: Binding(get: { speed }, set: { v in
+                        var b = a; let r = (v * 20).rounded() / 20
+                        b.speed = r == Mapper.wheelSpeedDefault ? nil : r; model.set(b, for: control)
+                    }), in: 0.1...5)
+                    Text("×" + String(format: "%g", speed)).monospacedDigit().frame(width: 44, alignment: .trailing)
+                }
+                .resetOnDoubleClick { var b = a; b.speed = nil; model.set(b, for: control) }
+                .help("Above 1 the wheel moves faster, below 1 slower")
+            }
             Picker("Works", selection: Binding(get: { a.toggle == true }, set: { v in
                 var b = a; b.toggle = v ? true : nil; model.set(b, for: control)
             })) {
@@ -1062,7 +1118,8 @@ struct AssignmentEditor: View {
                 .resetOnDoubleClick { model.edit { $0.fineSpeed = nil } }
                 .help("How fast everything moves while Fine is on, for this app")
             }
-            Text(a.type == .shift ? "Controls use the Shift layer while it's on." : "Everything moves slower while it's on.")
+            Text(a.type == .shift ? "Controls use the Shift layer while it's on."
+                 : a.type == .fine ? "Everything moves slower while it's on." : "The wheel's ball and ring change speed while it's on.")
                 .font(.caption).foregroundStyle(Theme.text2)
             if PanelReport.ledBit[{ if case .button(let i) = control { return i } else { return -1 } }()] != nil {
                 Text("Its light shows when it's on.").font(.caption).foregroundStyle(Theme.text2)
@@ -1190,7 +1247,12 @@ final class MapperWindow: NSObject, NSWindowDelegate {
     }
 
     /// Cmd-Tab away lets go of Cmd in another app: don't leave the drawing stuck on the panel's own labels.
-    func windowDidResignKey(_ n: Notification) { if model?.peek == true { model?.peek = false } }
+    func windowDidResignKey(_ n: Notification) {
+        if model?.peek == true { model?.peek = false }
+        shiftTap = false
+    }
+    /// Shift went down alone and nothing else happened yet: its release locks or unlocks the Shift layer.
+    private var shiftTap = false
 
     func windowWillResize(_ sender: NSWindow, to size: NSSize) -> NSSize {
         let w = max(size.width, Self.minWidth)
@@ -1223,20 +1285,34 @@ final class MapperWindow: NSObject, NSWindowDelegate {
             w.setFrame(NSRect(origin: w.frame.origin, size: NSSize(width: width, height: Self.height(forWidth: width))), display: false)
             DockPresence.track(w)
             window = w
-            // Delete / Backspace clears the selected control (not while typing in a field).
-            // Holding Shift on the keyboard shows the Shift layer while it's held.
+            // Pressing Shift alone on the keyboard locks the Shift layer, the next press unlocks it (Thomas,
+            // 4 Dec 2026). Cmd+Shift+M or Shift+Delete don't count. Cmd alone shows the panel's own labels,
+            // and leaves the Shift lock as it is.
             NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] e in
                 guard let self, e.window === self.window, let m = self.model, !ShortcutField.recording else { return e }
-                // Shift alone only: Cmd+Shift+M or Cmd+Shift+4 must not flash the (often empty) Shift layer
                 let mods = e.modifierFlags.intersection([.shift, .command, .control, .option])
-                if m.shift != (mods == .shift) { m.shift = mods == .shift }
-                if m.peek != (mods == .command) { m.peek = mods == .command }  // Cmd alone: the panel's own labels
+                if mods == .shift { self.shiftTap = true }
+                else if mods.isEmpty {
+                    if self.shiftTap, !(self.window?.firstResponder is NSText) { m.shift.toggle() }
+                    self.shiftTap = false
+                }
+                else { self.shiftTap = false }
+                if m.peek != (mods == .command) { m.peek = mods == .command }
                 return e
             }
+            // Delete / Backspace clears the selected control; Cmd-Z / Cmd-Shift-Z undo and redo
+            // (not while typing in a field, which has its own).
             NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
-                guard let self, let w = self.window, e.window === w, e.keyCode == 51 || e.keyCode == 117, !ShortcutField.recording,
-                      !(w.firstResponder is NSText) else { return e }
-                self.model?.clearSelected()
+                guard let self, let w = self.window, e.window === w else { return e }
+                self.shiftTap = false
+                guard !ShortcutField.recording, !(w.firstResponder is NSText), let m = self.model else { return e }
+                let mods = e.modifierFlags.intersection([.shift, .command, .control, .option])
+                if e.keyCode == 6, mods == .command || mods == [.command, .shift] {  // Z
+                    if mods.contains(.shift) { m.redo() } else { m.undo() }
+                    return nil
+                }
+                guard e.keyCode == 51 || e.keyCode == 117 else { return e }
+                m.clearSelected()
                 return nil
             }
         } else if let m = model, !app.isEmpty, m.app != app {

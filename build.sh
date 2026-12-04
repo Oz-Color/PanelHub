@@ -37,8 +37,14 @@ done
 lipo -create build/PanelHub-arm64 build/PanelHub-x86_64 -output "$APP/Contents/MacOS/PanelHub"
 lipo -create build/TangentHub-arm64 build/TangentHub-x86_64 -output "$APP/Contents/MacOS/TangentHub"
 cp Info.plist "$APP/Contents/Info.plist"
+# the Stream Deck plugin's version, so the menu knows when the installed one is older
+/usr/libexec/PlistBuddy -c "Add :PanelHubStreamDeckVersion string $(plutil -extract Version raw -o - StreamDeck/fr.oz-color.panelhub.sdPlugin/manifest.json)" "$APP/Contents/Info.plist"
 cp -R Resources/Profiles "$APP/Contents/Resources/"
 cp Resources/AppIcon.icns Resources/OzColor-*.png "Resources/Resolve pages.json" "$APP/Contents/Resources/"
+# Stream Deck plugin: a .streamDeckPlugin is a zip of the .sdPlugin folder; opening it installs it in Stream Deck.
+/bin/rm -f build/PanelHub.streamDeckPlugin
+(cd StreamDeck && ditto -c -k --norsrc --noextattr --keepParent fr.oz-color.panelhub.sdPlugin ../build/PanelHub.streamDeckPlugin)
+cp build/PanelHub.streamDeckPlugin "$APP/Contents/Resources/"
 # Signing identity: SIGN_ID if set, else Developer ID Application, else Apple Development, else ad hoc.
 SIGN_ID="${SIGN_ID:-$(security find-identity -v -p codesigning | grep -m1 -o '"Developer ID Application: [^"]*"' | tr -d '"' || true)}"
 SIGN_ID="${SIGN_ID:-$(security find-identity -v -p codesigning | grep -m1 -o '"Apple Development: [^"]*"' | tr -d '"' || true)}"

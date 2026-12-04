@@ -143,3 +143,11 @@ Order: keyboard shortcuts, then LEDs, then on-screen overlay, then Silverstack X
 - Repo: github.com/Oz-Color/PanelHub (moved from Briantoma/PanelHub on 2026-12-01). Updater.swift and Installer.swift are BackupMonitor's, without notifications: checks GitHub's latest release at launch and daily, and from "Check for Updates…" (menu bar menu and app menu). A newer version shows at the top of the menu bar menu; it installs in place after checking bundle ID, newer version, Oz Color Developer ID and Gatekeeper.
 - The check reads the public GitHub API without login, so it only works while the repo is public.
 - Release: bump CFBundleShortVersionString and CFBundleVersion in Info.plist, `zsh ./build.sh dmg` (notarized with the `oz-color-notary` keychain profile), then `gh release create vX.Y.Z build/PanelHub.dmg -R Oz-Color/PanelHub`. The tag must match the version.
+
+## Changes 4 Dec 2026 (Thomas)
+
+- Mapping undo: Cmd-Z / Cmd-Shift-Z, snapshots of the edited preset (MapperModel.edit), edits under 0.7 s apart on one preset are one step. Preset create/rename/delete aren't undoable.
+- Mapping keyboard Shift: a tap of Shift alone locks / unlocks the Shift layer (was: shown while held). Cmd (peek) no longer drops it.
+- Keyboard shortcut on a held button repeats like a keyboard key (KeySender, the Mac's key repeat delay and rate, autorepeat flag). Repeats stop when the panel disconnects or Panel Hub pauses.
+- Wheel speed: a button kind (`speed`, `ball` = wheel or nil for all, `speed` factor, default x2, toggle by default) that multiplies its wheel's ball and ring, on top of Fine. LED while on.
+- Light All LEDs: menu bar menu item shown only while Option is held, for testing (all 48 bits of report 4). Not saved.

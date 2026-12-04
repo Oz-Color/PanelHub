@@ -16,6 +16,7 @@ enum Main {
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let panel = Panel()
     private let hub = HubServer()
+    private let remote = Remote()
     private var mapper = Mapper()
     private let store = PresetStore()
     private let mapperWindow = MapperWindow()
@@ -26,6 +27,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         didSet {
             UserDefaults.standard.set(paused, forKey: "paused")
             panel.active = !paused  // paused: the panel sleeps (backlight and LEDs off) until resumed
+            if paused { KeySender.stopRepeats() }
             update()
         }
     }
@@ -49,6 +51,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         panel.onEvent = { [weak self] e in self?.route(e) }
         panel.onBattery = { [weak self] in self?.refreshIcon() }  // tooltip; the menu reads it when opened
         hub.onChange = { [weak self] in self?.linksChanged() }
+        remote.handle = { [weak self] in self?.remoteCommand($0) ?? ["ok": false] }
+        remote.start()
         NSWorkspace.shared.notificationCenter.addObserver(
             self, selector: #selector(appActivated(_:)), name: NSWorkspace.didActivateApplicationNotification, object: nil)
         update()
@@ -69,6 +73,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var dropTimer: Timer?
 
     private func panelChanged(_ connected: Bool) {
+        if !connected { KeySender.stopRepeats() }  // a held button's release won't come
         dropTimer?.invalidate()
         dropTimer = nil
         if !connected && hub.running && !paused {
@@ -192,6 +197,138 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         mapper.menuPresses = []
     }
 
+    // MARK: Stream Deck plugin (Remote port)
+
+    static let appInFront = "App in front"
+    /// Panel Hub functions a Stream Deck key can run.
+    static let functions = ["Next preset", "Previous preset", "Shift", "Fine", "Pause", "Open Mapping"]
+
+    /// The app a Stream Deck key names: a connected Tangent app, or the one the Micro drives for "App in front".
+    private func remoteLink(_ app: String?) -> AppLink? {
+        guard let app, app != Self.appInFront else { return hub.running && !paused ? target()?.link : nil }
+        return hub.links.first { $0.name == app }
+    }
+
+    private func remoteControls(_ app: String?) -> (name: String, controls: AppControls?)? {
+        let link = remoteLink(app)
+        guard let name = link?.name ?? (app == Self.appInFront ? nil : app) else { return nil }
+        return (name, link?.controls ?? UserDefaults.standard.string(forKey: "controlsPath.\(name)").flatMap { AppControls.load(folder: $0) })
+    }
+
+    /// Resolve actions travel as "panel:number:page" ("kb:3:0,1"); number may be empty ("Open page").
+    private static func resolveID(_ r: ResolveAction) -> String {
+        "\(r.panel):\(r.number.map(String.init) ?? ""):\((r.page ?? []).map(String.init).joined(separator: ","))"
+    }
+    private static func resolveAssignment(_ id: String, name: String?) -> Assignment? {
+        let p = id.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
+        guard p.count == 3 else { return nil }
+        let page = p[2].split(separator: ",").compactMap { Int($0) }
+        return Assignment(type: .element, panel: p[0], number: Int(p[1]), page: page.isEmpty ? nil : page, name: name)
+    }
+
+    /// What a Stream Deck key or dial asks for, as an assignment. kind: action, reset, mode, menu, parameter, resolve.
+    private func remoteAssignment(_ r: [String: Any]) -> Assignment? {
+        let kind = r["kind"] as? String ?? "", item = r["item"] as? String ?? ""
+        let sensitivity = r["sensitivity"] as? Double
+        if kind == "resolve" || kind == "resolveKnob" { var a = Self.resolveAssignment(item, name: r["name"] as? String); a?.sensitivity = sensitivity; return a }
+        guard let type = ["action": Assignment.Kind.action, "reset": .reset, "mode": .mode, "menu": .menu, "parameter": .parameter][kind],
+              UInt32(hex: item) != nil else { return nil }
+        return Assignment(type: type, id: item, sensitivity: sensitivity, nudge: r["nudge"] as? Double)
+    }
+
+    /// One remote command (see Remote.swift). Replies always carry "ok".
+    private func remoteCommand(_ r: [String: Any]) -> [String: Any] {
+        let app = r["app"] as? String
+        switch r["cmd"] as? String {
+        case "apps":
+            let connected = hub.links.map(\.name).filter { !$0.isEmpty }
+            let others = store.presets.keys.filter { !connected.contains($0) && store.current($0)?.keyboardOnly != true }
+            return ["ok": true, "apps": [Self.appInFront] + connected + others.sorted(), "connected": connected]
+        case "items":
+            let kind = r["kind"] as? String ?? ""
+            if kind == "function" { return ["ok": true, "items": Self.functions.map { ["id": $0, "name": $0] }] }
+            let name = app == Self.appInFront ? remoteLink(app)?.name : app
+            if kind == "resolve" || kind == "resolveKnob" {
+                guard name == "DaVinci Resolve" || app == Self.appInFront else { return ["ok": true, "items": []] }
+                let list = ResolveAction.all(ResolveCatalog.load()).filter { $0.movement == (kind == "resolveKnob") }
+                return ["ok": true, "items": list.map { ["id": Self.resolveID($0), "name": $0.name] }]
+            }
+            let c = remoteControls(app)?.controls
+            let pairs: [(UInt32, String)]
+            switch kind {
+            case "action": pairs = (c?.actions ?? [:]).map { ($0.key, $0.value) }
+            case "mode": pairs = (c?.modes ?? [:]).map { ($0.key, $0.value) }
+            case "menu": pairs = (c?.menus ?? [:]).map { ($0.key, $0.value) }
+            default: pairs = (c?.parameters ?? [:]).map { ($0.key, $0.value.name) }
+            }
+            let items = pairs.sorted { $0.1.localizedStandardCompare($1.1) == .orderedAscending }
+                .map { ["id": String(format: "0x%08X", $0.0), "name": $0.1] }
+            return ["ok": true, "items": items, "listed": c != nil]
+        case "press", "turn", "reset":
+            guard let link = remoteLink(app) else { return ["ok": false, "error": "\(app ?? "The app") isn't connected"] }
+            guard var a = remoteAssignment(r) else { return ["ok": false, "error": "Nothing chosen"] }
+            let profile = store.current(link.name) ?? Profile(app: link.name, layouts: [:])
+            var frames: [Data] = []
+            switch r["cmd"] as? String {
+            case "turn":
+                // shortcut: 1 dial tick = 64 Micro knob counts (1/64 turn); tune with the dial's sensitivity
+                let ticks = r["ticks"] as? Int ?? 0
+                frames = mapper.run(a, event: .move(.knob(15), ticks * 64 * Int(PanelReport.knobStep)), profile: profile, controls: link.controls)
+            case "reset":  // dial push: a parameter resets; a Resolve knob presses its own Kb button (its reset)
+                if a.type == .element && a.panel != "kb" { return ["ok": true] }  // wheels, transport: no reset button
+                if a.type == .parameter { a.type = .reset }
+                frames = mapper.run(a, event: .button(63, pressed: true), profile: profile, controls: link.controls)
+                    + mapper.run(a, event: .button(63, pressed: false), profile: profile, controls: link.controls)
+            default:
+                frames = mapper.run(a, event: .button(63, pressed: r["down"] as? Bool ?? true), profile: profile, controls: link.controls)
+            }
+            frames.forEach(link.send)
+            return ["ok": true]
+        case "value":
+            guard let link = remoteLink(app), let id = (r["item"] as? String).flatMap(UInt32.init(hex:)) else { return ["ok": false] }
+            let p = link.controls?.parameters[id]
+            var out: [String: Any] = ["ok": true, "name": p?.name ?? ""]
+            if let v = link.values[id] { out["value"] = Double(v) }
+            if let p { out["min"] = p.min; out["max"] = p.max }
+            return out
+        case "function":
+            return remoteFunction(r["item"] as? String ?? "")
+        default:
+            return ["ok": false, "error": "unknown command"]
+        }
+    }
+
+    private func remoteFunction(_ name: String) -> [String: Any] {
+        switch name {
+        case "Next preset", "Previous preset":
+            guard let app = target()?.profile.app else { return ["ok": false, "error": "No preset in use"] }
+            let names = store.names(app)
+            guard let current = store.current(app)?.name, let i = names.firstIndex(of: current), names.count > 1 else { return ["ok": true, "title": names.first ?? ""] }
+            let next = names[(i + (name == "Next preset" ? 1 : names.count - 1)) % names.count]
+            store.select(app, next)
+            mapperWindow.model?.objectWillChange.send()
+            Overlay.shared.show("\(app): \(next)")
+            return ["ok": true, "title": next]
+        case "Shift":
+            mapper.shiftHeld = mapper.shiftHeld > 0 ? 0 : 1
+            refreshLEDs()
+            return ["ok": true, "on": mapper.shiftHeld > 0]
+        case "Fine":
+            mapper.fineHeld = mapper.fineHeld > 0 ? 0 : 1
+            refreshLEDs()
+            return ["ok": true, "on": mapper.fineHeld > 0]
+        case "Pause":
+            paused.toggle()
+            return ["ok": true, "on": paused]
+        case "Open Mapping":
+            openMapper()
+            NSApp.activate(ignoringOtherApps: true)
+            return ["ok": true]
+        default:
+            return ["ok": false, "error": "unknown function"]
+        }
+    }
+
     // MARK: Menu bar
 
     private func refreshIcon() {
@@ -269,7 +406,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         names.state = Overlay.enabled ? .on : .off
         names.toolTip = "A small label with what each control does and its value. Drag it where you want it."
         if Overlay.enabled { menu.addItem(withTitle: "Reset Label Position", action: #selector(resetOverlay), keyEquivalent: "") }
+        if NSEvent.modifierFlags.contains(.option) {  // testing only: shown while Option is held
+            menu.addItem(withTitle: "Light All LEDs", action: #selector(toggleAllLEDs), keyEquivalent: "").state = panel.allLEDs ? .on : .off
+        }
         menu.addItem(.separator())
+        if StreamDeckPlugin.needsInstall {
+            menu.addItem(withTitle: StreamDeckPlugin.installed ? "Update Stream Deck Plugin" : "Install Stream Deck Plugin",
+                         action: #selector(installStreamDeckPlugin), keyEquivalent: "")
+        }
         menu.addItem(withTitle: "Check for Updates…", action: #selector(checkForUpdates), keyEquivalent: "")
         menu.addItem(withTitle: "About Panel Hub", action: #selector(openAbout), keyEquivalent: "")
         menu.addItem(.separator())
@@ -278,7 +422,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func quit() { NSApp.terminate(nil) }
+    @objc private func installStreamDeckPlugin() { StreamDeckPlugin.install() }
     @objc private func toggleOverlay() { Overlay.enabled.toggle() }
+    @objc private func toggleAllLEDs() { panel.allLEDs.toggle() }
     @objc private func resetOverlay() { Overlay.shared.resetPosition(); Overlay.shared.show("Labels show here") }
 
     /// The preset the panel drives right now (keyboard-only apps included), for opening Mapping on it.
@@ -331,6 +477,9 @@ struct MenuHeader: View {
             HStack(spacing: 7) {
                 Circle().fill(dot).frame(width: 8, height: 8)
                 Text(status).font(.system(size: 13, weight: .semibold))
+                if panel, !paused, battery != nil {
+                    PanelStatus(connected: true, battery: battery).font(.system(size: 12))  // same icon as Mapping
+                }
                 Spacer(minLength: 12)
                 Button(action: togglePause) {
                     Image(systemName: paused ? "play.fill" : "pause.fill").font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
@@ -348,13 +497,6 @@ struct MenuHeader: View {
                 Text("Also connected: " + others.joined(separator: ", "))
                     .font(.system(size: 11)).foregroundStyle(.tertiary)
                     .padding(.leading, 15)
-            }
-            if let battery {
-                HStack(spacing: 3) {
-                    Text("Battery \(battery.level)%")
-                    if battery.charging { Image(systemName: "bolt.fill").foregroundStyle(.yellow).help("Charging or plugged in") }
-                }
-                .font(.system(size: 11)).foregroundStyle(.tertiary).padding(.leading, 15)
             }
         }
         .padding(.horizontal, 14).padding(.vertical, 8)

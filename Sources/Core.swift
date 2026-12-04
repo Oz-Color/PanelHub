@@ -338,20 +338,22 @@ extension UInt32 {
 
 /// What one control does. Stored in JSON as {"type": "parameter", "id": "0x00033002", ...}.
 struct Assignment: Codable, Equatable {
-    enum Kind: String, Codable { case parameter, reset, resetBall, resetRing, action, menu, mode, shift, fine, element, keys, menuItem }
+    enum Kind: String, Codable { case parameter, reset, resetBall, resetRing, action, menu, mode, shift, fine, element, keys, menuItem, speed }
     var type: Kind
     var id: String?             // hex Tangent ID for parameter/reset/action/menu/mode
-    var ball: Int?              // resetBall / resetRing: resets what ball n (X, Y) or ring n is assigned to
+    var ball: Int?              // resetBall / resetRing: resets what ball n (X, Y) or ring n is assigned to; speed: wheel n, nil = all
     var panel: String?          // element: "tk", "mf", "kb" or "bt" (Element panel the control belongs to)
     var number: Int?            // element: button or encoder number on that panel
     var page: [Int]?            // element on a Resolve page: [main page index, page button]; switched to first
     var sensitivity: Double?    // multiplies the movement, default 1
     var invert: Bool?
     var acceleration: Double?   // 0 = steady; up to 3: fast moves count for more (counts ^ (1 + acceleration))
-    var toggle: Bool?           // shift / fine: one press turns it on, the next off (default: on while held)
+    var toggle: Bool?           // shift / fine / speed: one press turns it on, the next off (default: on while held)
+    var nudge: Double?          // parameter on a button (Stream Deck): % of the parameter's range per press, signed
     var name: String?           // label only, for humans reading the file
     var keys: [Shortcut]?       // keys: a button's shortcut; knobs and rings: [clockwise, counter-clockwise]
     var menuPath: [String]?     // menuItem: the app's menu bar item, by titles ["File", "Export", "ProRes"]
+    var speed: Double?          // speed: how much faster (2) or slower (0.5) the wheel's ball and ring move while on
 
     var tangentID: UInt32? { id.flatMap { UInt32(hex: $0) } }
 }
@@ -436,7 +438,9 @@ struct Profile: Codable, Equatable {
 struct Mapper {
     var shiftHeld = 0     // count of held shift buttons
     var fineHeld = 0
-    static let fineFactor = 0.25
+    static let fineFactor = 0.25, wheelSpeedDefault = 2.0
+    /// Speed buttons that are on: wheel (0...2, -1 = all wheels) -> factor for its ball and ring.
+    var wheelSpeed: [Int: Double] = [:]
     /// Keys to press or release in the front app, from the last handle() calls; the caller sends and clears them.
     var keyPresses: [KeyPress] = []
     var menuPresses: [[String]] = []   // menu bar items for the app to press (App does it, through Accessibility)
@@ -458,6 +462,7 @@ struct Mapper {
             let on = pressed.contains(button)
                 || (a?.type == .shift && shiftHeld > 0) || (a?.type == .fine && fineHeld > 0)
                 || (a?.type == .mode && mode != nil && a?.tangentID == mode)
+                || (a?.type == .speed && wheelSpeed[a?.ball ?? -1] != nil)
             if on { mask |= 1 << UInt64(bit) }
         }
         return mask
@@ -507,8 +512,9 @@ struct Mapper {
 
     mutating func handle(_ event: PanelEvent, profile: Profile, mode: UInt32?, controls: AppControls?, now: Date = Date()) -> [Data] {
         guard let layout = profile.layout(mode: mode) else { return [] }
+        let shifted = shiftHeld > 0
         func assignment(_ c: Control) -> Assignment? {
-            if shiftHeld > 0, let a = layout.shift?[c.key] { return a }
+            if shifted, let a = layout.shift?[c.key] { return a }
             return layout.controls[c.key]
         }
         switch event {
@@ -525,6 +531,31 @@ struct Mapper {
             }
             if pressed { held[i] = assignment(.button(i)) }
             guard let a = pressed ? held[i] : held.removeValue(forKey: i) else { return [] }
+            return run(a, event: event, profile: profile, controls: controls, lookup: assignment)
+        case .move(let c, _):
+            switch c {
+            case .ring(let b): lastRingMove[b] = now
+            case .ballX(let b), .ballY(let b):
+                if let t = lastRingMove[b], now.timeIntervalSince(t) < Self.ringGuard { return [] }
+            default: break
+            }
+            guard let a = assignment(c) else { return [] }
+            return run(a, event: event, profile: profile, controls: controls, lookup: assignment)
+        }
+    }
+
+    /// What one assignment does for one event, without looking it up in a layout: the Micro's mapping and
+    /// Stream Deck keys and dials both end here. `lookup` finds what other controls do (reset a ball).
+    mutating func run(_ a: Assignment, event: PanelEvent, profile: Profile, controls: AppControls?,
+                      lookup: (Control) -> Assignment? = { _ in nil }) -> [Data] {
+        switch event {
+        case .button(_, let pressed):
+            if a.type == .speed {
+                let w = a.ball ?? -1
+                if a.toggle == true { if pressed { wheelSpeed[w] = wheelSpeed[w] == nil ? a.speed ?? Self.wheelSpeedDefault : nil } }
+                else { wheelSpeed[w] = pressed ? a.speed ?? Self.wheelSpeedDefault : nil }
+                return []
+            }
             if a.type == .menuItem {
                 if pressed, let m = a.menuPath { menuPresses.append(m) }
                 return []
@@ -545,9 +576,13 @@ struct Mapper {
             }
             if a.type == .resetBall || a.type == .resetRing, pressed, let b = a.ball {
                 let targets: [Control] = a.type == .resetBall ? [.ballX(b), .ballY(b)] : [.ring(b)]
-                return targets.compactMap { assignment($0)?.tangentID }.map { Hub.frame(Hub.parameterReset, [.u32($0)]) }
+                return targets.compactMap { lookup($0)?.tangentID }.map { Hub.frame(Hub.parameterReset, [.u32($0)]) }
             }
             guard let id = a.tangentID else { return [] }
+            if a.type == .parameter, pressed, let n = a.nudge {
+                let range = controls?.parameters[id].map { $0.max - $0.min } ?? 1
+                return [Hub.frame(Hub.parameterChange, [.u32(id), .f32(Float(range * n / 100))])]
+            }
             switch a.type {
             case .action: return [Hub.frame(pressed ? Hub.actionOn : Hub.actionOff, [.u32(id)])]
             case .reset where pressed: return [Hub.frame(Hub.parameterReset, [.u32(id)])]
@@ -556,15 +591,12 @@ struct Mapper {
             default: return []
             }
         case .move(let c, let amount):
-            switch c {
-            case .ring(let b): lastRingMove[b] = now
-            case .ballX(let b), .ballY(let b):
-                if let t = lastRingMove[b], now.timeIntervalSince(t) < Self.ringGuard { return [] }
+            let sign: Double = a.invert == true ? -1 : 1
+            var fine = fineHeld > 0 ? profile.fineSpeed ?? Self.fineFactor : 1
+            switch c {  // a Speed button on this wheel, or on all wheels
+            case .ballX(let w), .ballY(let w), .ring(let w): fine *= (wheelSpeed[w] ?? 1) * (wheelSpeed[-1] ?? 1)
             default: break
             }
-            guard let a = assignment(c) else { return [] }
-            let sign: Double = a.invert == true ? -1 : 1
-            let fine = fineHeld > 0 ? profile.fineSpeed ?? Self.fineFactor : 1
             if a.type == .keys {
                 let counts: Double, perKey: Double
                 switch c {

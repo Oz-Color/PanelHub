@@ -300,14 +300,44 @@ _ = fineMapper.handle(.button(25, pressed: true), profile: fineProfile, mode: ni
 let fineMsg = fineMapper.handle(.move(.ring(0), 10), profile: fineProfile, mode: nil, controls: controls)
 check(abs(Float(bitPattern: cmdAndFields(fineMsg[0]).1[1]) - Float(10 * 0.0001 * Mapper.ringBase * 0.1)) < 1e-7, "fine uses the preset's speed")
 
+// run(): one assignment without a layout (Stream Deck); nudge
+var runMapper = Mapper(), handleMapper = Mapper()
+let ringA = Assignment(type: .parameter, id: "0x00033001")
+let ringProfile = Profile(app: "Livegrade", layouts: ["default": Layout(controls: ["ring 0": ringA])])
+check(runMapper.run(ringA, event: .move(.ring(0), 3), profile: ringProfile, controls: controls)
+      == handleMapper.handle(.move(.ring(0), 3), profile: ringProfile, mode: nil, controls: controls), "run = handle")
+let range = controls.parameters[0x00033001].map { $0.max - $0.min } ?? 1
+let up = runMapper.run(Assignment(type: .parameter, id: "0x00033001", nudge: 2), event: .button(0, pressed: true), profile: ringProfile, controls: controls)
+check(up.count == 1 && abs(Float(bitPattern: cmdAndFields(up[0]).1[1]) - Float(range * 0.02)) < 1e-6, "nudge +2% of range")
+let nudgeDown = runMapper.run(Assignment(type: .parameter, id: "0x00033001", nudge: -1), event: .button(0, pressed: true), profile: ringProfile, controls: controls)
+check(Float(bitPattern: cmdAndFields(nudgeDown[0]).1[1]) < 0, "negative nudge goes down")
+check(runMapper.run(Assignment(type: .parameter, id: "0x00033001", nudge: 2), event: .button(0, pressed: false), profile: ringProfile, controls: controls).isEmpty, "nudge only on press")
+
+// Speed button: toggles a wheel's ball and ring speed, lights its LED, leaves other wheels alone
+let speedProfile = Profile(app: "Livegrade", layouts: ["default": Layout(controls: [
+    "ring 0": ringA, "ring 1": ringA,
+    "button 24": Assignment(type: .speed, ball: 0, toggle: true, speed: 3)])])
+var speedMapper = Mapper()
+func ringInc(_ r: Int) -> Float { Float(bitPattern: cmdAndFields(speedMapper.handle(.move(.ring(r), 10), profile: speedProfile, mode: nil, controls: controls)[0]).1[1]) }
+let plain = ringInc(0)
+_ = speedMapper.handle(.button(24, pressed: true), profile: speedProfile, mode: nil, controls: controls)
+_ = speedMapper.handle(.button(24, pressed: false), profile: speedProfile, mode: nil, controls: controls)
+check(abs(ringInc(0) - plain * 3) < 1e-6, "speed x3 on its wheel")
+check(abs(ringInc(1) - plain) < 1e-6, "other wheel unchanged")
+check(speedMapper.leds(profile: speedProfile, mode: nil) == 1 << 4, "speed LED on")
+_ = speedMapper.handle(.button(24, pressed: true), profile: speedProfile, mode: nil, controls: controls)
+check(abs(ringInc(0) - plain) < 1e-6, "second press: back to normal")
+
 // Starter profile parses and names real controls
+for starter in ["Livegrade", "Silverstack"] {
 let starterURL = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)  // build.sh runs from the project root
-    .appendingPathComponent("Resources/Profiles/Livegrade.json")
+    .appendingPathComponent("Resources/Profiles/\(starter).json")
 if let d = try? Data(contentsOf: starterURL), let p = try? JSONDecoder().decode(Profile.self, from: d) {
     let keys = p.layouts["default"]?.controls.keys ?? [:].keys
     check(keys.allSatisfy { Control(key: $0) != nil }, "starter keys valid")
     check(p.layouts["default"]?.controls.values.allSatisfy { $0.type == .shift || $0.type == .fine || $0.ball != nil || $0.tangentID != nil || $0.number != nil } == true, "starter IDs")
 } else { check(false, "starter profile at \(starterURL.path)") }
+}
 
 if failures > 0 { print("\(failures) test(s) failed"); exit(1) }
 print("tests ok")

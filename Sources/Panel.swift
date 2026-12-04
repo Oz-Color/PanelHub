@@ -117,7 +117,12 @@ final class Panel {
 
     /// LEDs to light, bit n = LED n (PanelReport.ledBit). Sent only when it changes, and on every keep-alive.
     var leds: UInt64 = 0 { didSet { if leds != oldValue { sendLEDs() } } }
-    private func sendLEDs() { output(4, (0..<6).map { UInt8(truncatingIfNeeded: leds >> UInt64(8 * $0)) }) }
+    /// Testing: every LED bit on (all 48, so unknown LEDs show too), whatever Panel Hub's state.
+    var allLEDs = false { didSet { sendLEDs() } }
+    private func sendLEDs() {
+        let bits = allLEDs ? 0xFFFF_FFFF_FFFF : leds
+        output(4, (0..<6).map { UInt8(truncatingIfNeeded: bits >> UInt64(8 * $0)) })
+    }
 
     private func stopKeepAlive() { keepAlive?.invalidate(); keepAlive = nil }
 

@@ -1,0 +1,344 @@
+{
+  "app": "Silverstack",
+  "layouts": {
+    "default": {
+      "controls": {
+        "ball 0 x": {
+          "id": "0x00033002",
+          "name": "Offset Hue (left/right)",
+          "type": "parameter"
+        },
+        "ball 0 y": {
+          "id": "0x00033003",
+          "name": "Offset Saturation (up/down)",
+          "type": "parameter"
+        },
+        "ball 1 x": {
+          "id": "0x00033012",
+          "name": "Power Hue (left/right)",
+          "type": "parameter"
+        },
+        "ball 1 y": {
+          "id": "0x00033013",
+          "name": "Power Saturation (up/down)",
+          "type": "parameter"
+        },
+        "ball 2 x": {
+          "id": "0x00033022",
+          "name": "Slope Hue (left/right)",
+          "type": "parameter"
+        },
+        "ball 2 y": {
+          "id": "0x00033023",
+          "name": "Slope Saturation (up/down)",
+          "type": "parameter"
+        },
+        "button 0": {
+          "id": "0x00042002",
+          "name": "Reset Offset Red",
+          "type": "reset"
+        },
+        "button 1": {
+          "id": "0x00042003",
+          "name": "Reset Offset Green",
+          "type": "reset"
+        },
+        "button 10": {
+          "id": "0x00044004",
+          "name": "Reset Greener",
+          "type": "reset"
+        },
+        "button 13": {
+          "id": "0x00010001",
+          "name": "CDL",
+          "type": "mode"
+        },
+        "button 15": {
+          "id": "0x10030003",
+          "name": "Apply Look to selected Clips",
+          "type": "action"
+        },
+        "button 2": {
+          "id": "0x00042004",
+          "name": "Reset Offset Blue",
+          "type": "reset"
+        },
+        "button 22": {
+          "id": "0x00010002",
+          "name": "Alexa Looks",
+          "type": "mode"
+        },
+        "button 24": {
+          "name": "Shift (Up Arrow)",
+          "type": "shift"
+        },
+        "button 25": {
+          "name": "Fine (Down Arrow)",
+          "type": "fine"
+        },
+        "button 28": {
+          "id": "0x10030001",
+          "name": "Add current Look",
+          "type": "action"
+        },
+        "button 3": {
+          "id": "0x00044001",
+          "name": "Reset Contrast",
+          "type": "reset"
+        },
+        "button 33": {
+          "ball": 0,
+          "name": "Reset left ball",
+          "type": "resetBall"
+        },
+        "button 34": {
+          "ball": 1,
+          "name": "Reset middle ball",
+          "type": "resetBall"
+        },
+        "button 35": {
+          "ball": 2,
+          "name": "Reset right ball",
+          "type": "resetBall"
+        },
+        "button 38": {
+          "id": "0x10010003",
+          "name": "Add Cue Point",
+          "type": "action"
+        },
+        "button 39": {
+          "id": "0x10030012",
+          "name": "Select previous Look in Library",
+          "type": "action"
+        },
+        "button 4": {
+          "id": "0x00042005",
+          "name": "Reset Power Red",
+          "type": "reset"
+        },
+        "button 40": {
+          "id": "0x10030013",
+          "name": "Select next Look in Library",
+          "type": "action"
+        },
+        "button 43": {
+          "id": "0x10030006",
+          "name": "Select previous node",
+          "type": "action"
+        },
+        "button 44": {
+          "id": "0x10030005",
+          "name": "Select next node",
+          "type": "action"
+        },
+        "button 45": {
+          "id": "0x10040006",
+          "name": "Previous Frame",
+          "type": "action"
+        },
+        "button 46": {
+          "id": "0x10040007",
+          "name": "Next Frame",
+          "type": "action"
+        },
+        "button 47": {
+          "id": "0x10040004",
+          "name": "Jump To Clip Start and Previous Clip",
+          "type": "action"
+        },
+        "button 48": {
+          "id": "0x10040005",
+          "name": "Jump To Next Clip",
+          "type": "action"
+        },
+        "button 49": {
+          "id": "0x10040001",
+          "name": "Play Reverse (Faster)",
+          "type": "action"
+        },
+        "button 5": {
+          "id": "0x00042006",
+          "name": "Reset Power Green",
+          "type": "reset"
+        },
+        "button 50": {
+          "id": "0x10040003",
+          "name": "Play Forward (Faster)",
+          "type": "action"
+        },
+        "button 51": {
+          "id": "0x10040002",
+          "name": "Stop",
+          "type": "action"
+        },
+        "button 6": {
+          "id": "0x00042007",
+          "name": "Reset Power Blue",
+          "type": "reset"
+        },
+        "button 7": {
+          "id": "0x00044002",
+          "name": "Reset Stretch",
+          "type": "reset"
+        },
+        "button 8": {
+          "id": "0x00044003",
+          "name": "Reset Warmer",
+          "type": "reset"
+        },
+        "button 9": {
+          "id": "0x00042001",
+          "name": "Reset Saturation",
+          "type": "reset"
+        },
+        "knob 0": {
+          "id": "0x00042002",
+          "name": "Offset Red",
+          "type": "parameter"
+        },
+        "knob 1": {
+          "id": "0x00042003",
+          "name": "Offset Green",
+          "type": "parameter"
+        },
+        "knob 10": {
+          "id": "0x00044004",
+          "name": "Greener",
+          "type": "parameter"
+        },
+        "knob 2": {
+          "id": "0x00042004",
+          "name": "Offset Blue",
+          "type": "parameter"
+        },
+        "knob 3": {
+          "id": "0x00044001",
+          "name": "Contrast",
+          "type": "parameter"
+        },
+        "knob 4": {
+          "id": "0x00042005",
+          "name": "Power Red",
+          "type": "parameter"
+        },
+        "knob 5": {
+          "id": "0x00042006",
+          "name": "Power Green",
+          "type": "parameter"
+        },
+        "knob 6": {
+          "id": "0x00042007",
+          "name": "Power Blue",
+          "type": "parameter"
+        },
+        "knob 7": {
+          "id": "0x00044002",
+          "name": "Stretch",
+          "type": "parameter"
+        },
+        "knob 8": {
+          "id": "0x00044003",
+          "name": "Warmer",
+          "type": "parameter"
+        },
+        "knob 9": {
+          "id": "0x00042001",
+          "name": "Saturation",
+          "type": "parameter"
+        },
+        "ring 0": {
+          "id": "0x00033001",
+          "name": "Offset Level",
+          "type": "parameter"
+        },
+        "ring 1": {
+          "id": "0x00033011",
+          "name": "Power Level",
+          "type": "parameter"
+        },
+        "ring 2": {
+          "id": "0x00033021",
+          "name": "Slope Level",
+          "type": "parameter"
+        }
+      },
+      "shift": {
+        "button 0": {
+          "id": "0x00043001",
+          "name": "Reset Printer Lights Red",
+          "type": "reset"
+        },
+        "button 1": {
+          "id": "0x00043002",
+          "name": "Reset Printer Lights Green",
+          "type": "reset"
+        },
+        "button 2": {
+          "id": "0x00043003",
+          "name": "Reset Printer Lights Blue",
+          "type": "reset"
+        },
+        "button 33": {
+          "ball": 0,
+          "name": "Reset left ring",
+          "type": "resetRing"
+        },
+        "button 34": {
+          "ball": 1,
+          "name": "Reset middle ring",
+          "type": "resetRing"
+        },
+        "button 35": {
+          "ball": 2,
+          "name": "Reset right ring",
+          "type": "resetRing"
+        },
+        "button 4": {
+          "id": "0x00042008",
+          "name": "Reset Slope Red",
+          "type": "reset"
+        },
+        "button 5": {
+          "id": "0x00042009",
+          "name": "Reset Slope Green",
+          "type": "reset"
+        },
+        "button 6": {
+          "id": "0x0004200A",
+          "name": "Reset Slope Blue",
+          "type": "reset"
+        },
+        "knob 0": {
+          "id": "0x00043001",
+          "name": "Printer Lights Red",
+          "type": "parameter"
+        },
+        "knob 1": {
+          "id": "0x00043002",
+          "name": "Printer Lights Green",
+          "type": "parameter"
+        },
+        "knob 2": {
+          "id": "0x00043003",
+          "name": "Printer Lights Blue",
+          "type": "parameter"
+        },
+        "knob 4": {
+          "id": "0x00042008",
+          "name": "Slope Red",
+          "type": "parameter"
+        },
+        "knob 5": {
+          "id": "0x00042009",
+          "name": "Slope Green",
+          "type": "parameter"
+        },
+        "knob 6": {
+          "id": "0x0004200A",
+          "name": "Slope Blue",
+          "type": "parameter"
+        }
+      }
+    }
+  }
+}

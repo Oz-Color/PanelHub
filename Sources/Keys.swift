@@ -11,9 +11,31 @@ enum KeySender {
     /// Shows macOS's own prompt (once) and adds Panel Hub to the Accessibility list.
     static func askIfNeeded() { if !allowed { _ = CGRequestPostEventAccess() } }
 
+    /// A held key repeats like on a keyboard, with the Mac's own delay and rate (Keyboard settings).
+    /// Knob keys go down and up at once, so they never repeat.
     static func post(_ k: KeyPress) {
-        guard let e = CGEvent(keyboardEventSource: source, virtualKey: k.shortcut.code, keyDown: k.down) else { return }
-        e.flags = CGEventFlags(rawValue: UInt64(k.shortcut.mods))  // NSEvent and CGEvent share these bits
+        send(k.shortcut, down: k.down)
+        let code = k.shortcut.code
+        repeating.removeValue(forKey: code)?.invalidate()
+        guard k.down else { return }
+        repeating[code] = Timer.scheduledTimer(withTimeInterval: NSEvent.keyRepeatDelay, repeats: false) { _ in
+            repeating[code] = Timer.scheduledTimer(withTimeInterval: NSEvent.keyRepeatInterval, repeats: true) { _ in
+                send(k.shortcut, down: true, autorepeat: true)
+            }
+        }
+    }
+    private static var repeating: [UInt16: Timer] = [:]
+
+    /// Stop repeating, e.g. when the panel goes away with a button still held (its release never comes).
+    static func stopRepeats() {
+        repeating.values.forEach { $0.invalidate() }
+        repeating = [:]
+    }
+
+    private static func send(_ s: Shortcut, down: Bool, autorepeat: Bool = false) {
+        guard let e = CGEvent(keyboardEventSource: source, virtualKey: s.code, keyDown: down) else { return }
+        e.flags = CGEventFlags(rawValue: UInt64(s.mods))  // NSEvent and CGEvent share these bits
+        if autorepeat { e.setIntegerValueField(.keyboardEventAutorepeat, value: 1) }
         e.post(tap: .cghidEventTap)
     }
 }

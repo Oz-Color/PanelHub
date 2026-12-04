@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  body { margin: 0; padding: 4px 12px 12px 4px; background: #2d2d2d; color: #d8d8d8;
+         font: 13px -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; }
+  .row { display: flex; align-items: center; margin: 8px 0; }
+  .row > label { width: 96px; flex: none; text-align: right; padding-right: 10px; color: #9a9a9a; }
+  .row > .field { flex: 1; min-width: 0; }
+  select, input { width: 100%; box-sizing: border-box; background: #3d3d3d; color: #e6e6e6; border: none;
+                  border-radius: 3px; padding: 4px 6px; font: inherit; outline: none; }
+  input[type=range] { padding: 0; accent-color: #0a84ff; }
+  select[size] { height: 190px; padding: 2px; }
+  select[size] option { padding: 3px 4px; border-radius: 2px; }
+  select[size] option:checked { background: #0a84ff linear-gradient(#0a84ff, #0a84ff); color: white; }
+  .note { margin: 6px 0 0 106px; color: #8a8a8a; font-size: 11.5px; line-height: 1.35; }
+  .warn { color: #ffb340; }
+  .hidden { display: none; }
+  .inline { display: flex; gap: 8px; align-items: center; }
+  .inline span { width: 44px; text-align: right; font-variant-numeric: tabular-nums; }
+</style>
+</head>
+<body>
+  <div id="offline" class="note warn hidden" style="margin-left:4px">Panel Hub isn't running. Start it, then reopen this key.</div>
+
+  <div class="row" id="appRow"><label>App</label><div class="field"><select id="app"></select></div></div>
+  <div class="row" id="kindRow"><label>Does</label><div class="field"><select id="kind"></select></div></div>
+  <div class="row" id="searchRow"><label>Search</label><div class="field"><input id="search" type="search" placeholder="Filter the list"></div></div>
+  <div class="row" id="itemRow"><label id="itemLabel">Item</label><div class="field"><select id="item" size="10"></select></div></div>
+  <div class="note" id="itemNote"></div>
+
+  <div class="row hidden" id="nudgeRow"><label>Amount</label>
+    <div class="field inline"><input id="nudge" type="number" step="0.1" min="-100" max="100"><span>% of range</span></div></div>
+  <div class="row hidden" id="sensRow"><label>Sensitivity</label>
+    <div class="field inline"><input id="sens" type="range" min="-1.3" max="1.3" step="0.01"><span id="sensText"></span></div></div>
+
+  <div class="row hidden" id="funcRow"><label>Function</label><div class="field"><select id="func"></select></div></div>
+
+<script>
+// Stream Deck property inspector, one page for the four actions. Lists come from Panel Hub through the plugin.
+const KINDS = {
+  'fr.oz-color.panelhub.key': [['action', 'Action'], ['reset', 'Reset a parameter'], ['mode', 'Switch app mode'],
+                                ['menu', 'Menu, next item'], ['resolve', 'Resolve action']],
+  'fr.oz-color.panelhub.dial': [['parameter', 'Parameter'], ['resolveKnob', 'Resolve knob']],
+  'fr.oz-color.panelhub.nudge': [['parameter', 'Parameter']],
+};
+const FUNCTIONS = ['Next preset', 'Previous preset', 'Shift', 'Fine', 'Pause', 'Open Mapping'];
+let ws, uuid, action, settings = {}, items = [];
+const $ = (id) => document.getElementById(id);
+const show = (id, on) => $(id).classList.toggle('hidden', !on);
+
+function connectElgatoStreamDeckSocket(port, inUUID, registerEvent, info, actionInfo) {
+  uuid = inUUID;
+  const a = JSON.parse(actionInfo);
+  action = a.action;
+  settings = (a.payload && a.payload.settings) || {};
+  ws = new WebSocket('ws://127.0.0.1:' + port);
+  ws.onopen = () => { ws.send(JSON.stringify({ event: registerEvent, uuid })); setup(); };
+  ws.onmessage = (m) => {
+    const e = JSON.parse(m.data);
+    if (e.event === 'sendToPropertyInspector') answer(e.payload || {});
+  };
+}
+
+const toPlugin = (payload) => ws.send(JSON.stringify({ action, event: 'sendToPlugin', context: uuid, payload }));
+const save = () => ws.send(JSON.stringify({ event: 'setSettings', context: uuid, payload: settings }));
+
+function setup() {
+  if (action === 'fr.oz-color.panelhub.function') {
+    ['appRow', 'kindRow', 'searchRow', 'itemRow'].forEach((id) => show(id, false));
+    show('funcRow', true);
+    $('func').innerHTML = FUNCTIONS.map((f) => `<option>${f}</option>`).join('');
+    $('func').value = settings.item || FUNCTIONS[0];
+    if (!settings.item) { settings.item = FUNCTIONS[0]; save(); }
+    $('func').onchange = () => { settings.item = $('func').value; save(); };
+    $('itemNote').textContent = 'Acts on the Micro panel: its preset, Shift, Fine, Pause.';
+    return;
+  }
+  const kinds = KINDS[action] || [];
+  $('kind').innerHTML = kinds.map(([v, t]) => `<option value="${v}">${t}</option>`).join('');
+  settings.kind = settings.kind || kinds[0][0];
+  $('kind').value = settings.kind;
+  show('kindRow', kinds.length > 1);
+  $('itemLabel').textContent = action === 'fr.oz-color.panelhub.key' ? 'Item' : 'Parameter';
+
+  if (action === 'fr.oz-color.panelhub.nudge') {
+    show('nudgeRow', true);
+    $('nudge').value = settings.nudge ?? 1;
+    $('nudge').onchange = () => { settings.nudge = Number($('nudge').value) || 1; save(); };
+  }
+  if (action === 'fr.oz-color.panelhub.dial') {
+    show('sensRow', true);
+    const s = Number(settings.sensitivity ?? 1);
+    $('sens').value = Math.log10(s);
+    $('sensText').textContent = '×' + s.toFixed(2);
+    $('sens').oninput = () => {
+      settings.sensitivity = Math.round(Math.pow(10, Number($('sens').value)) * 100) / 100;
+      $('sensText').textContent = '×' + settings.sensitivity.toFixed(2);
+    };
+    $('sens').onchange = save;
+  }
+
+  $('app').onchange = () => { settings.app = $('app').value; settings.item = ''; settings.name = ''; save(); loadItems(); };
+  $('kind').onchange = () => { settings.kind = $('kind').value; settings.item = ''; settings.name = ''; save(); loadItems(); };
+  $('search').oninput = fill;
+  $('item').onchange = () => {
+    const it = items.find((i) => i.id === $('item').value);
+    if (!it) return;
+    settings.item = it.id; settings.name = it.name; save();
+  };
+  toPlugin({ event: 'apps' });
+}
+
+function loadItems() { toPlugin({ event: 'items', app: settings.app, kind: settings.kind }); }
+
+function answer(p) {
+  if (p.event === 'apps') {
+    show('offline', !p.ok);
+    if (!p.ok) return;
+    const apps = p.apps.slice();
+    if (settings.app && !apps.includes(settings.app)) apps.push(settings.app);
+    $('app').innerHTML = apps.map((a) => `<option>${a}</option>`).join('');
+    settings.app = settings.app || (p.connected[0] || apps[0]);
+    $('app').value = settings.app;
+    loadItems();
+  } else if (p.event === 'items' && p.app === settings.app && p.kind === settings.kind) {
+    items = p.items || [];
+    fill();
+    const resolve = settings.kind === 'resolve' || settings.kind === 'resolveKnob';
+    $('itemNote').textContent = !items.length
+      ? (resolve ? 'Resolve actions only work with DaVinci Resolve.'
+                 : `No list yet: launch ${settings.app} once with Panel Hub running.`)
+      : settings.app === 'App in front' ? 'Uses the app the Micro panel is driving. The list shows that app now.' : '';
+  }
+}
+
+function fill() {
+  const words = $('search').value.toLowerCase().split(' ').filter(Boolean);
+  const shown = items.filter((i) => words.every((w) => i.name.toLowerCase().includes(w)));
+  // keep the chosen item listed even when it doesn't match the filter or the app isn't connected
+  if (settings.item && !shown.some((i) => i.id === settings.item)) shown.unshift({ id: settings.item, name: settings.name || settings.item });
+  $('item').innerHTML = shown.map((i) => `<option value="${i.id.replace(/"/g, '&quot;')}">${i.name.replace(/</g, '&lt;')}</option>`).join('');
+  if (settings.item) $('item').value = settings.item;
+}
+</script>
+</body>
+</html>

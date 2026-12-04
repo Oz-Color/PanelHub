@@ -1,0 +1,59 @@
+{
+  "Name": "Panel Hub",
+  "Version": "1.0.0.0",
+  "Author": "Oz Color",
+  "Description": "Tangent actions and parameters of Livegrade, Resolve and other apps through Panel Hub, plus Panel Hub's own functions.",
+  "URL": "https://oz-color.fr",
+  "UUID": "fr.oz-color.panelhub",
+  "Icon": "imgs/plugin",
+  "Category": "Panel Hub",
+  "CategoryIcon": "imgs/category",
+  "CodePath": "bin/plugin.js",
+  "Nodejs": { "Version": "24" },
+  "PropertyInspectorPath": "pi/index.html",
+  "SDKVersion": 2,
+  "Software": { "MinimumVersion": "7.1" },
+  "OS": [{ "Platform": "mac", "MinimumVersion": "13" }],
+  "Actions": [
+    {
+      "UUID": "fr.oz-color.panelhub.key",
+      "Name": "Tangent Action",
+      "Tooltip": "An action, reset, mode or Resolve button of the app, by name",
+      "Icon": "imgs/key",
+      "Controllers": ["Keypad"],
+      "States": [{ "Image": "imgs/keyState", "TitleAlignment": "middle", "FontSize": 12 }]
+    },
+    {
+      "UUID": "fr.oz-color.panelhub.nudge",
+      "Name": "Nudge Parameter",
+      "Tooltip": "Moves a parameter up or down by a set amount on each press",
+      "Icon": "imgs/nudge",
+      "Controllers": ["Keypad"],
+      "States": [{ "Image": "imgs/nudgeState", "TitleAlignment": "middle", "FontSize": 12 }]
+    },
+    {
+      "UUID": "fr.oz-color.panelhub.dial",
+      "Name": "Tangent Dial",
+      "Tooltip": "Turn to adjust a parameter or a Resolve knob, push to reset",
+      "Icon": "imgs/dial",
+      "Controllers": ["Encoder"],
+      "Encoder": {
+        "layout": "$B1",
+        "Icon": "imgs/dial",
+        "TriggerDescription": { "Rotate": "Adjust", "Push": "Reset" }
+      },
+      "States": [{ "Image": "imgs/dialState" }]
+    },
+    {
+      "UUID": "fr.oz-color.panelhub.function",
+      "Name": "Panel Hub Function",
+      "Tooltip": "Switch the Micro panel's preset, Shift, Fine, Pause, open Mapping",
+      "Icon": "imgs/function",
+      "Controllers": ["Keypad"],
+      "States": [
+        { "Image": "imgs/functionState", "TitleAlignment": "middle", "FontSize": 12 },
+        { "Image": "imgs/functionOn", "TitleAlignment": "middle", "FontSize": 12 }
+      ]
+    }
+  ]
+}
