@@ -1,6 +1,6 @@
 {
   "Name": "Panel Hub",
-  "Version": "1.0.0.0",
+  "Version": "1.0.1.0",
   "Author": "Oz Color",
   "Description": "Tangent actions and parameters of Livegrade, Resolve and other apps through Panel Hub, plus Panel Hub's own functions.",
   "URL": "https://oz-color.fr",
@@ -18,7 +18,7 @@
     {
       "UUID": "fr.oz-color.panelhub.key",
       "Name": "Tangent Action",
-      "Tooltip": "An action, reset, mode or Resolve button of the app, by name",
+      "Tooltip": "An action, reset, mode, menu command or Resolve button of the app, by name",
       "Icon": "imgs/key",
       "Controllers": ["Keypad"],
       "States": [{ "Image": "imgs/keyState", "TitleAlignment": "middle", "FontSize": 12 }]

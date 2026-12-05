@@ -55,6 +55,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         remote.start()
         NSWorkspace.shared.notificationCenter.addObserver(
             self, selector: #selector(appActivated(_:)), name: NSWorkspace.didActivateApplicationNotification, object: nil)
+        // Release the panel while the Mac sleeps: kept awake, it reconnects over Bluetooth and wakes the Mac every few minutes.
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.panel.active = false
+        }
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            guard let self else { return }
+            self.panel.active = !self.paused
+        }
         update()
         if CommandLine.arguments.contains("--mapping") { openMapper() }  // open -a "Panel Hub" --args --mapping
     }
@@ -85,9 +93,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         update()
     }
 
-    /// Take over from Tangent Hub only while the panel is plugged in (or just dropped) and we're not paused.
+    /// Take over from Tangent Hub only while the panel is plugged in (or just dropped), or Mapping's drawing
+    /// is used as a panel, and we're not paused.
     private func update() {
-        let wanted = (panel.connected || dropTimer != nil) && !paused
+        let wanted = (panel.connected || dropTimer != nil || emulating) && !paused
         if wanted && !hub.running {
             Handoff.takeOver()
             hub.start()
@@ -103,6 +112,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func linksChanged() {
         hub.links.forEach { store.adopt($0.name) }
         mapperWindow.model?.refreshControls()
+        mapperWindow.model?.connectedApps = hub.links.map(\.name)
         if let a = activeLink, !hub.links.contains(where: { $0 === a }) { activeLink = nil }
         if activeLink == nil { activeLink = frontmostLink() ?? hub.links.last }
         refreshIcon()
@@ -148,8 +158,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     private var lastTarget: String?
 
-    private func route(_ e: PanelEvent) {
-        let t = paused ? nil : target()
+    /// `to`: the drawing in Mapping used as a panel drives the app Mapping shows, not the app in front.
+    private func route(_ e: PanelEvent, to forced: (profile: Profile, link: AppLink?)? = nil) {
+        let t = forced ?? (paused ? nil : target())
         if t?.profile.app != lastTarget {  // another app's preset: let go of its keys, start clean
             mapper.releaseKeys()
             sendKeys()
@@ -160,10 +171,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         for msg in mapper.handle(e, profile: t.profile, mode: t.link?.mode, controls: t.link?.controls) { t.link?.send(msg) }
         touchMapper(e, t.profile.app)
         // Keys land in the front app: no new presses when the preset is a Tangent app in the background
-        if t.link != nil && t.link !== frontmostLink() { mapper.keyPresses.removeAll { $0.down } }
+        // From the drawing: Panel Hub is in front, so keys would land in Mapping itself (Delete clears a control)
+        if forced != nil || (t.link != nil && t.link !== frontmostLink()) { mapper.keyPresses.removeAll { $0.down } }
         sendKeys()
         panel.leds = mapper.leds(profile: t.profile, mode: t.link?.mode)
         showOverlay(e, t)
+    }
+
+    /// Mouse on Mapping's drawing, as if on the panel (Thomas, 5 Dec 2026).
+    private var emulating: Bool { mapperWindow.model?.emulate == true }
+    private func emulate(_ e: PanelEvent) {
+        guard let m = mapperWindow.model, let p = profiles[m.app] else { return }
+        route(e, to: (p, hub.links.first { $0.name == m.app }))
     }
 
     /// One Shift state (Thomas, 4 Dec 2026): Mapping's Shift layer, the bridge's Shift and the panel's Shift LED
@@ -226,6 +245,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             mapper.menuPresses.forEach { AppMenus.press($0, in: app) }
         }
         mapper.menuPresses = []
+        mapper.streamDeckPresses.forEach(StreamDeckMCP.execute)
+        mapper.streamDeckPresses = []
     }
 
     // MARK: Stream Deck plugin (Remote port)
@@ -238,6 +259,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func remoteLink(_ app: String?) -> AppLink? {
         guard let app, app != Self.appInFront else { return hub.running && !paused ? target()?.link : nil }
         return hub.links.first { $0.name == app }
+    }
+
+    /// The running app a menu command key names. "App in front" follows the Micro's rule; Any Other App means the app in front.
+    private func remoteMenuApp(_ app: String?) -> NSRunningApplication? {
+        guard let app, app != Self.appInFront else {
+            guard let p = target()?.profile, p.app != Profile.anyApp else { return NSWorkspace.shared.frontmostApplication }
+            return AppMenus.running(p)
+        }
+        return AppMenus.running(store.current(app) ?? Profile(app: app, layouts: [:]))
+    }
+    /// Menu paths travel as JSON arrays of titles: ["File","Export","ProRes"].
+    private static func menuID(_ path: [String]) -> String {
+        (try? JSONSerialization.data(withJSONObject: path)).flatMap { String(data: $0, encoding: .utf8) } ?? ""
     }
 
     private func remoteControls(_ app: String?) -> (name: String, controls: AppControls?)? {
@@ -273,11 +307,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         switch r["cmd"] as? String {
         case "apps":
             let connected = hub.links.map(\.name).filter { !$0.isEmpty }
-            let others = store.presets.keys.filter { !connected.contains($0) && store.current($0)?.keyboardOnly != true }
+            let others = store.presets.keys.filter { !connected.contains($0) && $0 != Profile.anyApp }  // keyboard apps too: menu commands
             return ["ok": true, "apps": [Self.appInFront] + connected + others.sorted(), "connected": connected]
         case "items":
             let kind = r["kind"] as? String ?? ""
             if kind == "function" { return ["ok": true, "items": Self.functions.map { ["id": $0, "name": $0] }] }
+            if kind == "menuItem" {
+                guard let running = remoteMenuApp(app) else { return ["ok": true, "items": [], "listed": false] }
+                return ["ok": true, "items": AppMenus.read(running).map { ["id": Self.menuID($0), "name": $0.joined(separator: " › ")] }, "listed": true]
+            }
             let name = app == Self.appInFront ? remoteLink(app)?.name : app
             if kind == "resolve" || kind == "resolveKnob" {
                 guard name == "DaVinci Resolve" || app == Self.appInFront else { return ["ok": true, "items": []] }
@@ -295,6 +333,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let items = pairs.sorted { $0.1.localizedStandardCompare($1.1) == .orderedAscending }
                 .map { ["id": String(format: "0x%08X", $0.0), "name": $0.1] }
             return ["ok": true, "items": items, "listed": c != nil]
+        case "press" where r["kind"] as? String == "menuItem":
+            guard r["down"] as? Bool ?? true else { return ["ok": true] }
+            guard KeySender.allowed else { KeySender.askIfNeeded(); return ["ok": false, "error": "Allow Panel Hub in Accessibility"] }
+            guard let running = remoteMenuApp(app) else { return ["ok": false, "error": "\(app ?? "The app") isn't running"] }
+            guard let data = (r["item"] as? String)?.data(using: .utf8),
+                  let path = (try? JSONSerialization.jsonObject(with: data)) as? [String], !path.isEmpty else { return ["ok": false, "error": "Nothing chosen"] }
+            return ["ok": AppMenus.press(path, in: running)]
         case "press", "turn", "reset":
             guard let link = remoteLink(app) else { return ["ok": false, "error": "\(app ?? "The app") isn't connected"] }
             guard var a = remoteAssignment(r) else { return ["ok": false, "error": "Nothing chosen"] }
@@ -369,7 +414,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let button = statusItem?.button else { return }
         let appOn = activeLink != nil && hub.running
         button.image = Self.icon(color: appOn ? .systemGreen : nil)
-        button.alphaValue = panel.connected && !paused ? 1 : 0.4
+        button.alphaValue = (panel.connected || emulating) && !paused ? 1 : 0.4
         button.toolTip = statusLines().joined(separator: "\n")
     }
 
@@ -486,6 +531,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let fromSelf = NSWorkspace.shared.frontmostApplication?.bundleIdentifier == Bundle.main.bundleIdentifier
         mapperWindow.show(store: store, app: fromSelf ? lastFrontProfile ?? currentProfileName : currentProfileName)
         mapperWindow.model?.onShift = { [weak self] on in self?.mapperShifted(on) }
+        mapperWindow.model?.emulated = { [weak self] e in self?.emulate(e) }
+        mapperWindow.model?.onEmulate = { [weak self] in  // switched off: same 20 s grace as a panel drop, so Resolve stays connected
+            guard let self else { return }
+            self.panelChanged(self.panel.connected || self.emulating)
+        }
+        mapperWindow.model?.connectedApps = hub.links.map(\.name)
         syncMapperShift()
         refreshIcon()
     }

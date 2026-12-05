@@ -338,9 +338,9 @@ extension UInt32 {
 
 /// What one control does. Stored in JSON as {"type": "parameter", "id": "0x00033002", ...}.
 struct Assignment: Codable, Equatable {
-    enum Kind: String, Codable { case parameter, reset, resetBall, resetRing, action, menu, mode, shift, fine, element, keys, menuItem, speed }
+    enum Kind: String, Codable { case parameter, reset, resetBall, resetRing, action, menu, mode, shift, fine, element, keys, menuItem, speed, streamDeck }
     var type: Kind
-    var id: String?             // hex Tangent ID for parameter/reset/action/menu/mode
+    var id: String?             // hex Tangent ID for parameter/reset/action/menu/mode; streamDeck: the MCP Deck action's ID
     var ball: Int?              // resetBall / resetRing: resets what ball n (X, Y) or ring n is assigned to; speed: wheel n, nil = all
     var panel: String?          // element: "tk", "mf", "kb" or "bt" (Element panel the control belongs to)
     var number: Int?            // element: button or encoder number on that panel
@@ -445,6 +445,7 @@ struct Mapper {
     /// Keys to press or release in the front app, from the last handle() calls; the caller sends and clears them.
     var keyPresses: [KeyPress] = []
     var menuPresses: [[String]] = []   // menu bar items for the app to press (App does it, through Accessibility)
+    var streamDeckPresses: [Assignment] = []   // MCP Deck actions to fire (App does it, through StreamDeckMCP)
     /// What each held button did when pressed: its release goes to the same control even if Shift changed in between.
     private var held: [Int: Assignment] = [:]
     private var pressed: Set<Int> = []
@@ -559,6 +560,10 @@ struct Mapper {
             }
             if a.type == .menuItem {
                 if pressed, let m = a.menuPath { menuPresses.append(m) }
+                return []
+            }
+            if a.type == .streamDeck {
+                if pressed, a.id != nil { streamDeckPresses.append(a) }
                 return []
             }
             if a.type == .keys {

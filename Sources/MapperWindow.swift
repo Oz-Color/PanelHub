@@ -137,6 +137,16 @@ final class MapperModel: ObservableObject {
     /// Shift layer shown. Follows the bridge's Shift (and its LED) when the bridge drives this app.
     @Published var shift = false { didSet { if shift != oldValue { onShift?(shift) } } }
     var onShift: ((Bool) -> Void)?
+    /// Use the drawing as a panel: clicks and drags become panel events, sent to the bridge (App.emulate).
+    /// It counts as a plugged-in panel: Panel Hub takes over from Tangent Hub while it's on (App.update).
+    @Published var emulate = false { didSet { if emulate != oldValue { onEmulate?() } } }
+    var emulated: ((PanelEvent) -> Void)?, onEmulate: (() -> Void)?
+    /// While used as a panel: the control under the mouse button, lit only while it's held (no selection).
+    @Published var held: Spot?
+    /// Tangent apps connected to Panel Hub right now (kept current by App).
+    @Published var connectedApps: [String] = []
+    /// The drawing drives the app shown here; keyboard-only apps get menu commands, no connection needed.
+    var appConnected: Bool { profile?.keyboardOnly == true || connectedApps.contains(app) }
     @Published var selected: Spot? = .ball(0)
     @Published var touchSelects = true
     @Published var showActions = UserDefaults.standard.bool(forKey: "mapper.showActions") {
@@ -167,6 +177,9 @@ final class MapperModel: ObservableObject {
     /// The app's menu bar items (title paths), read when a "Menu command" editor shows; empty if it isn't running.
     @Published private(set) var appMenus: [[String]] = []
     func loadMenus() { appMenus = profile.flatMap(AppMenus.running).map(AppMenus.read) ?? [] }
+    /// The actions on Stream Deck's MCP Deck, read when a "Stream Deck action" editor shows.
+    @Published private(set) var streamDeckActions: [StreamDeckMCP.Action] = []
+    func loadStreamDeck() { StreamDeckMCP.list { [weak self] in self?.streamDeckActions = $0 } }
 
     /// Resolve's pages and their knob/button names, shipped in the app.
     @Published private(set) var resolveCatalog: ResolveCatalog?
@@ -235,7 +248,7 @@ final class MapperModel: ObservableObject {
             else if a.toggle == true { if pressed { shift.toggle() } } else { shift = pressed }
             return
         }
-        guard touchSelects else { return }
+        guard touchSelects, !emulate else { return }  // used as a panel: presses light up while held, nothing gets selected
         let spot: Spot
         switch e {
         case .button(let i, let pressed): guard pressed else { return }; spot = Spot(.button(i))
@@ -299,6 +312,7 @@ final class MapperModel: ObservableObject {
             let panel = AssignmentEditor.elementPanels.first { $0.0 == a.panel }?.1 ?? "Element"
             return "\(panel) \(a.number ?? 0)"
         case .menuItem: return a.menuPath?.last ?? "Menu command: not chosen"
+        case .streamDeck: return a.name ?? "Stream Deck action: not chosen"
         case .resetBall: return "Reset \(PanelLayout.ballNames[a.ball ?? 0].lowercased())"
         case .resetRing: return "Reset \(PanelLayout.ringNames[a.ball ?? 0].lowercased())"
         default:
@@ -416,6 +430,7 @@ final class MapperModel: ObservableObject {
 
 struct PanelDrawing: View {
     @ObservedObject var model: MapperModel
+    @State private var emulator = PanelEmulator()
 
     var body: some View {
         GeometryReader { geo in
@@ -433,13 +448,14 @@ struct PanelDrawing: View {
                 bubble
             }
             .frame(width: PanelLayout.size.width, height: PanelLayout.size.height, alignment: .topLeading)
+            .coordinateSpace(name: "panel")
             .scaleEffect(s, anchor: .topLeading)
             .frame(width: PanelLayout.size.width * s, height: PanelLayout.size.height * s, alignment: .topLeading)
         }
         .aspectRatio(PanelLayout.size.width / PanelLayout.size.height, contentMode: .fit)
     }
 
-    private func isSelected(_ s: Spot) -> Bool { model.selected == s }
+    private func isSelected(_ s: Spot) -> Bool { model.emulate ? model.held == s : model.selected == s }
 
     private func knob(_ i: Int) -> some View {
         let assigned = model.peek ? nil : model.label(model.assignment(.knob(i)))
@@ -521,12 +537,24 @@ struct PanelDrawing: View {
     }
 
     /// Click to select, hover to see what it does, drag onto another control of the same kind to swap.
-    private func interactive<V: View>(_ spot: Spot, _ view: V) -> some View {
-        view
+    /// Used as a panel: press, turn and roll it with the mouse instead.
+    @ViewBuilder private func interactive<V: View>(_ spot: Spot, _ view: V) -> some View {
+        let hovered = view.onHover { inside in
+            if inside { model.hovered = spot } else if model.hovered == spot { model.hovered = nil }
+        }
+        if model.emulate {
+            hovered.gesture(DragGesture(minimumDistance: 0, coordinateSpace: .named("panel"))
+                .onChanged { g in
+                    if model.held != spot { model.held = spot }
+                    emulator.changed(spot, at: g.location, translation: g.translation) { model.emulated?($0) }
+                }
+                .onEnded { _ in
+                    emulator.ended(spot) { model.emulated?($0) }
+                    model.held = nil
+                })
+        } else {
+            hovered
             .onTapGesture { model.selected = spot }
-            .onHover { inside in
-                if inside { model.hovered = spot } else if model.hovered == spot { model.hovered = nil }
-            }
             .onDrag { NSItemProvider(object: spot.text as NSString) }
             .onDrop(of: [.plainText], isTargeted: nil) { providers in
                 guard let p = providers.first else { return false }
@@ -536,6 +564,7 @@ struct PanelDrawing: View {
                 }
                 return true
             }
+        }
     }
 
     /// Hover bubble: what the control under the pointer does, right above it.
@@ -563,6 +592,53 @@ struct PanelDrawing: View {
     }
 }
 
+/// The mouse on the drawing, turned into panel events at the real panel's scales: rings 300 steps a turn
+/// around the drawn ring, knobs about a turn per 512 points dragged up, balls 2 counts per point.
+/// shortcut: ball and knob scales are first guesses; tune with Thomas.
+final class PanelEmulator {
+    private var last: CGPoint?, moved = false, rest: [String: Double] = [:]
+
+    func changed(_ s: Spot, at p: CGPoint, translation t: CGSize, send: (PanelEvent) -> Void) {
+        defer { last = p }
+        guard let l = last else {  // mouse down
+            if case .button(let i) = s { send(.button(i, pressed: true)) }
+            moved = false
+            return
+        }
+        if abs(t.width) + abs(t.height) > 3 { moved = true }
+        switch s {
+        case .ball(let b):  // right = +X, up = +Y, as the panel reports after its inversion
+            emit(.ballX(b), Double(p.x - l.x) * 2, send)
+            emit(.ballY(b), Double(l.y - p.y) * 2, send)
+        case .ring(let b):
+            let c = PanelLayout.ballCenters[b]
+            var a = atan2(p.y - c.y, p.x - c.x) - atan2(l.y - c.y, l.x - c.x)  // y down: clockwise on screen = +
+            if a > .pi { a -= 2 * .pi } else if a < -.pi { a += 2 * .pi }
+            emit(.ring(b), Double(a) / (2 * .pi) * 300, send)
+        case .knob(let k):
+            emit(.knob(k), Double(l.y - p.y) * 8 * Double(PanelReport.knobStep), send)  // knobs report raw units
+        case .button: break
+        }
+    }
+
+    func ended(_ s: Spot, send: (PanelEvent) -> Void) {
+        switch s {
+        case .button(let i): send(.button(i, pressed: false))
+        case .knob(let k) where !moved: send(.button(k, pressed: true)); send(.button(k, pressed: false))  // a click pushes it
+        default: break
+        }
+        last = nil
+        rest = [:]
+    }
+
+    /// Whole steps only, like the panel; the remainder waits for the next move.
+    private func emit(_ c: Control, _ amount: Double, _ send: (PanelEvent) -> Void) {
+        let total = (rest[c.key] ?? 0) + amount, whole = total.rounded(.towardZero)
+        rest[c.key] = total - whole
+        if whole != 0 { send(.move(c, Int(whole))) }
+    }
+}
+
 // MARK: - Window content
 
 struct MapperView: View {
@@ -584,10 +660,14 @@ struct MapperView: View {
                     PanelDrawing(model: model)
                     Spacer(minLength: MapperWindow.footerGap)  // equal space above and below: the row sits centred
                     HStack(spacing: 24) {
+                        Toggle("Emulate Panel", isOn: $model.emulate)
+                            .help("Use the drawing as the panel, without the Micro. Start or restart the app after switching it on: apps connect to Panel Hub when they start.")
                         Toggle("Select a control by touching it on the panel", isOn: $model.touchSelects)
                         Toggle("Show actions on the buttons", isOn: $model.showActions)
                         Spacer()
-                        Text("Drag to swap  ·  ⇧ locks Shift  ·  Hold ⌘ for the panel's own labels  ·  ⌘Z undo").foregroundStyle(Theme.text2.opacity(0.7))
+                        Text(model.emulate ? "Click buttons  ·  Drag balls  ·  Drag around rings  ·  Drag knobs up and down, click to push"
+                             : "Drag to swap  ·  ⇧ locks Shift  ·  Hold ⌘ for the panel's own labels  ·  ⌘Z undo")
+                            .foregroundStyle(Theme.text2.opacity(0.7))
                     }
                     .font(.callout).foregroundStyle(Theme.text2)
                     .frame(height: MapperWindow.footerHeight)
@@ -648,6 +728,7 @@ struct MapperView: View {
                 Text("Preset: \(model.profile?.name ?? "None")").font(.system(size: 13, weight: .medium))
             }
             .menuStyle(.borderlessButton).fixedSize().tint(Color.white.opacity(0.75)).focusable(false)
+            .disabled(model.emulate)
             .padding(.horizontal, 10).padding(.vertical, 5)
             .background(RoundedRectangle(cornerRadius: 7).fill(Theme.card))
             .overlay(RoundedRectangle(cornerRadius: 7).stroke(Theme.cardBorder))
@@ -688,13 +769,14 @@ struct MapperView: View {
                     Text("Balls & rings").font(.system(size: 13, weight: .medium))
                 }
                 .menuStyle(.borderlessButton).fixedSize().tint(Color.white.opacity(0.75)).focusable(false)
+                .disabled(model.emulate)
                 .padding(.horizontal, 10).padding(.vertical, 5)
                 .background(RoundedRectangle(cornerRadius: 7).fill(Theme.card))
                 .overlay(RoundedRectangle(cornerRadius: 7).stroke(Theme.cardBorder))
                 .help("Put a whole set on all three balls and rings")
             }
 
-            PanelStatus(connected: model.panelConnected, battery: model.battery)
+            PanelStatus(connected: model.panelConnected, battery: model.battery, onScreen: model.emulate, appConnected: model.appConnected)
 
             Picker("", selection: $model.shift) {
                 Text("Normal").tag(false)
@@ -712,6 +794,7 @@ struct MapperView: View {
             }
             .buttonStyle(.plain)
             .focusable(false)   // no focus ring on it when the window opens
+            .disabled(model.emulate).opacity(model.emulate ? 0.4 : 1)
             .help("Settings: \(model.app) sensitivity and label, panel backlight, open at login")
             .popover(isPresented: $showSensitivity, arrowEdge: .bottom) {
                 // The popover is its own window and gets its dark look a moment after it opens: sliders drawn
@@ -764,7 +847,36 @@ struct MapperView: View {
 
     // MARK: Inspector
 
-    private var inspector: some View {
+    @ViewBuilder private var inspector: some View {
+        if model.emulate {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Emulate Panel").font(.system(size: 20, weight: .bold))
+                Text("Click and drag the drawing as if it were the panel. It drives \(model.app).")
+                    .font(.callout).foregroundStyle(Theme.text2)
+                if model.appConnected {
+                    Label("\(model.app) is connected", systemImage: "checkmark.circle.fill").font(.callout).foregroundStyle(.green)
+                } else {
+                    Label("Waiting for \(model.app) to connect…", systemImage: "hourglass").font(.callout).foregroundStyle(.orange)
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.yellow)
+                        Text("Start \(model.app) now, or quit and restart it if it's already open: apps connect to Panel Hub when they start, so it must start after Emulate Panel is on."
+                             + (model.app == "DaVinci Resolve" ? " Resolve may also connect by itself within about 20 seconds." : ""))
+                            .font(.callout).fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(10)
+                    .background(RoundedRectangle(cornerRadius: 8).fill(Color.yellow.opacity(0.12)))
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.yellow.opacity(0.35)))
+                }
+                Text("Settings are locked. Switch off Emulate Panel to edit the mapping.")
+                    .font(.callout).foregroundStyle(Theme.text2)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            editingInspector
+        }
+    }
+
+    private var editingInspector: some View {
         VStack(alignment: .leading, spacing: 14) {
             if model.controls == nil, model.profile?.keyboardOnly != true, model.app != "DaVinci Resolve" {  // Resolve has no list
                 Card(title: "Parameter list") {
@@ -800,11 +912,14 @@ struct MapperView: View {
 struct PanelStatus: View {
     let connected: Bool
     let battery: (charging: Bool, level: Int)?
+    var onScreen = false   // no Micro, but the drawing is used as a panel
+    var appConnected = true
 
     var body: some View {
         HStack(spacing: 5) {
             if !connected {
-                Text("No panel").foregroundStyle(Theme.text2)
+                if onScreen && !appConnected { Image(systemName: "hourglass").foregroundStyle(.orange) }
+                Text(onScreen ? "Panel on screen" : "No panel").foregroundStyle(Theme.text2)
             } else if let b = battery {
                 Image(systemName: "battery.\([0, 25, 50, 75, 100].min { abs($0 - b.level) < abs($1 - b.level) }!)percent")
                     .foregroundStyle(b.level <= 10 && !b.charging ? .red : Theme.text2)
@@ -909,7 +1024,7 @@ struct AssignmentEditor: View {
     private var kinds: [(Assignment.Kind?, String)] {
         if model.profile?.keyboardOnly == true {
             return movement ? [(nil, "Nothing"), (.keys, "Keyboard keys")]
-                : [(nil, "Nothing"), (.keys, "Keyboard shortcut"), (.menuItem, "Menu command"), (.shift, "Shift"), (.fine, "Fine"), (.speed, "Wheel speed")]
+                : [(nil, "Nothing"), (.keys, "Keyboard shortcut"), (.menuItem, "Menu command"), (.streamDeck, "Stream Deck action"), (.shift, "Shift"), (.fine, "Fine"), (.speed, "Wheel speed")]
         }
         // Only what this app offers: kinds with an empty list are left out (Thomas: "hide empty ones").
         let c = model.controls, resolve = model.app == "DaVinci Resolve"
@@ -926,7 +1041,7 @@ struct AssignmentEditor: View {
             if params { k.append((.reset, "Reset")) }
             if menus { k.append((.menu, "Menu, next item")) }
             if (c?.modes.count ?? 0) > 1 { k.append((.mode, "Switch app mode")) }
-            k += [(.keys, "Keyboard shortcut"), (.menuItem, "Menu command"), (.shift, "Shift"), (.fine, "Fine"), (.speed, "Wheel speed")]
+            k += [(.keys, "Keyboard shortcut"), (.menuItem, "Menu command"), (.streamDeck, "Stream Deck action"), (.shift, "Shift"), (.fine, "Fine"), (.speed, "Wheel speed")]
         }
         // What the control already does stays listed, even if the app's list isn't loaded right now.
         if let t = Self.group(model.assignment(control)?.type), !k.contains(where: { $0.0 == t }) {
@@ -1058,6 +1173,17 @@ struct AssignmentEditor: View {
                 }
             }
             .font(.caption)
+        case .streamDeck:
+            let list = model.streamDeckActions
+            ItemPicker(items: Dictionary(uniqueKeysWithValues: list.enumerated().map { (UInt32($0.offset), $0.element.name) }),
+                       selected: list.firstIndex { $0.id == a.id }.map(UInt32.init), savedName: a.name,
+                       placeholder: "Choose a Stream Deck action") { i, name in
+                var b = a; b.id = list[Int(i)].id; b.name = name; model.set(b, for: control)
+            }
+            .onAppear { model.loadStreamDeck() }
+            Text(list.isEmpty ? "In Stream Deck, turn on the MCP Deck (Preferences) and put actions on it. Then come back here."
+                              : "Fires an action you put on Stream Deck's MCP Deck.")
+                .font(.caption).foregroundStyle(Theme.text2)
         case .menuItem:
             let menus = model.appMenus
             ItemPicker(items: Dictionary(uniqueKeysWithValues: menus.enumerated().map { (UInt32($0.offset), $0.element.joined(separator: " › ")) }),
@@ -1271,6 +1397,9 @@ final class MapperWindow: NSObject, NSWindowDelegate {
     }
 
     /// Cmd-Tab away lets go of Cmd in another app: don't leave the drawing stuck on the panel's own labels.
+    /// Closing Mapping ends Emulate Panel, so Tangent Hub gets its place back unless the real panel is there.
+    func windowWillClose(_ n: Notification) { model?.emulate = false }
+
     func windowDidResignKey(_ n: Notification) {
         if model?.peek == true { model?.peek = false }
         shiftTap = false
@@ -1302,7 +1431,7 @@ final class MapperWindow: NSObject, NSWindowDelegate {
             w.appearance = NSAppearance(named: .darkAqua)
             w.backgroundColor = NSColor(red: 0.075, green: 0.08, blue: 0.09, alpha: 1)
             w.isReleasedWhenClosed = false
-            w.contentView = NSHostingView(rootView: MapperView(model: m, store: store))
+            w.contentView = MapperHostingView(model: m, rootView: MapperView(model: m, store: store))
             w.center()
             w.setFrameAutosaveName("PanelHubMapper")
             let width = max(w.frame.width, Self.minWidth)   // a saved frame may predate the fixed proportions
@@ -1329,7 +1458,7 @@ final class MapperWindow: NSObject, NSWindowDelegate {
             NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
                 guard let self, let w = self.window, e.window === w else { return e }
                 self.shiftTap = false
-                guard !ShortcutField.recording, !(w.firstResponder is NSText), let m = self.model else { return e }
+                guard !ShortcutField.recording, !(w.firstResponder is NSText), let m = self.model, !m.emulate else { return e }
                 let mods = e.modifierFlags.intersection([.shift, .command, .control, .option])
                 if e.keyCode == 6, mods == .command || mods == [.command, .shift] {  // Z
                     if mods.contains(.shift) { m.redo() } else { m.undo() }
@@ -1349,6 +1478,16 @@ final class MapperWindow: NSObject, NSWindowDelegate {
         DispatchQueue.main.async { [weak self] in self?.window?.makeFirstResponder(nil) }  // nothing highlighted on open
         window?.makeFirstResponder(nil)   // nothing highlighted when it opens
     }
+}
+
+/// Used as a panel, the first click on the window presses the control instead of only bringing Panel Hub
+/// forward, so Resolve can stay in front between presses.
+final class MapperHostingView: NSHostingView<MapperView> {
+    private weak var model: MapperModel?
+    init(model: MapperModel, rootView: MapperView) { self.model = model; super.init(rootView: rootView) }
+    required init(rootView: MapperView) { super.init(rootView: rootView) }
+    @MainActor required dynamic init?(coder: NSCoder) { fatalError() }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { model?.emulate == true || super.acceptsFirstMouse(for: event) }
 }
 
 /// Icon of the app a mapping is for: by bundle ID (keyboard apps), else a running or installed app with that name.

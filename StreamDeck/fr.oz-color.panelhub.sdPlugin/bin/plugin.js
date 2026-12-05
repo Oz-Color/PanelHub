@@ -57,9 +57,9 @@ function refresh(ctx) {
   }
 }
 
-/// Key titles: the last part of "Page · Label", wrapped on two lines.
+/// Key titles: the last part of "Page · Label" or "File › Export", wrapped on two lines.
 function short(name) {
-  const last = String(name).split(' · ').pop();
+  const last = String(name).split(/ · | › /).pop();
   if (last.length <= 10) return last;
   let a = '', b = '';
   for (const w of last.split(' ')) {
@@ -76,7 +76,7 @@ async function keyDown(ctx, down) {
   let r;
   if (c.action === KEY) {
     if (!s.item) return down && alert(ctx);
-    // actions and Resolve buttons get press and release; resets, modes and menus only the press
+    // actions and Resolve buttons get press and release; resets, modes, menus and menu commands only the press
     if (!down && !['action', 'resolve'].includes(s.kind)) return;
     r = await hub({ cmd: 'press', app: s.app, kind: s.kind, item: s.item, name: s.name, down });
   } else if (c.action === NUDGE) {

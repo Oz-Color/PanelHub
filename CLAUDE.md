@@ -57,6 +57,7 @@ Our own findings:
 - Kb button n = push of knob n (same page): resets that knob in Resolve (tested). Mapping gives a Micro knob's push that reset automatically when the knob gets a Resolve knob action, unless the push holds something else.
 - Acceleration per control (0 to 3): counts ^ (1 + a), so a slow move (1 count a report) gets the plain sensitivity and fast ones much more. Transport wheel: sensitivity 2, acceleration 2 (x10 / 1 felt right fast but jumped 5 frames on slow moves; 2 / 2 keeps 1 frame slow and matches that fast feel at ~5 counts a report).
 - During Mac sleep the panel drops off USB every ~2 min; drops under 20 s no longer restart the Hub (see dropGrace).
+- Mac sleep releases the panel like Pause (NSWorkspace willSleep: panel.active = false), wake grabs it again unless paused (5 Dec 2026). Kept awake by our keep-alive, the panel reconnected over Bluetooth and woke a sleeping MacBook every ~5 min all night (173 dark wakes, 80 to 57 %). Not yet checked overnight.
 
 ## Design decisions (agreed with Thomas, 2026-12-01)
 
@@ -159,8 +160,24 @@ Order: keyboard shortcuts, then LEDs, then on-screen overlay, then Silverstack X
 Work moves to Thomas's Mac Studio. Clone github.com/Oz-Color/PanelHub there; this file is the whole context (memory from the old Mac doesn't follow).
 - Not yet tried on the real panel: wheel speed, key repeat, Mapping undo, Shift lock, Light All LEDs (all from 4 Dec). Ask Thomas how they feel before tuning.
 - Silverstack starter preset: built, not yet tested with Silverstack XT.
-- Stream Deck: part 1 (plugin + Remote port 64247) built, install from the menu, not tested on real decks. Part 2 (Micro buttons firing Stream Deck actions through the MCP Deck) not built: the spike found Stream Deck 7.6.1 has the MCP Deck built in on a local socket, but it was switched off; waiting on Thomas to turn it on and put a test action on it. The plan is in StreamDeck/PLAN.md.
+- Stream Deck: see "Stream Deck (5 Dec 2026)" below.
 - Building on the Mac Studio: build.sh signs with the first "Developer ID Application" identity in the keychain, else Apple Development, else ad hoc. For a notarized `build.sh dmg`, export the Oz Color Shop Developer ID certificate (with its private key) from the old Mac's keychain and run `xcrun notarytool store-credentials oz-color-notary` once.
 - Presets and settings live in ~/Library/Application Support/Panel Hub and UserDefaults (fr.oz-color.tangentemulator); they don't travel with the repo. Use Export / Import in Mapping.
 - After every install, relaunch Livegrade (it never reconnects to a restarted Hub).
 - Replies to Thomas: no bold, no em dashes. Commit or push only when he asks.
+
+## Emulate Panel (5 Dec 2026, Thomas; first called "Use as a panel")
+
+- Mapping footer switch "Emulate Panel" (MapperModel.emulate, not saved): the drawing becomes a panel. Click a button = press while the mouse is down; drag a ball = X/Y (2 counts a point, up = +Y); drag around a ring = 300 steps a turn, clockwise +; drag a knob up = clockwise (8 counts a point); click a knob without moving = push. PanelEmulator in MapperWindow.swift.
+- Events go through App.route(_:to:) with the app Mapping shows as target (not the app in front, which is Panel Hub). Keyboard shortcuts are dropped from the drawing: they would land in Mapping itself. Menu commands and Tangent messages work. Ball and knob scales are first guesses.
+
+## Stream Deck (5 Dec 2026)
+
+- Part 1, plugin: StreamDeck/fr.oz-color.panelhub.sdPlugin (plain Node 24, no packages), installed from the menu bar ("Install/Update Stream Deck Plugin", shown when the bundled version differs). It talks to Panel Hub on 127.0.0.1:52746 (Remote.swift, newline JSON). Not 64247: the real Tangent Hub uses 64246, 64247, 64249, 64250. Keys: Tangent action, reset, mode, menu, menu command (any preset app's menu bar), Resolve action; nudge keys; SD+ dials; Panel Hub functions. Not yet tried on a real deck.
+- Part 2, Micro buttons fire Stream Deck actions: button kind "Stream Deck action" (`streamDeck`, `id` = the MCP Deck action's ID, `name`). StreamDeckMCP.swift talks straight to Stream Deck's socket /tmp/elgato-mcp-streamdeck.sock (newline JSON {method: "call_tool", toolName, arguments, id}; tools get_executable_actions and execute_action {id}), no Node, no Elgato package. Needs "Enable MCP Deck" on in Stream Deck's preferences, and the actions put on the MCP Deck. Tested 5 Dec: listing and firing a Website action work. If an ID stops working (restart?), the action with the same name fires; ID stability across restarts not checked.
+
+- Emulate Panel counts as a plugged-in panel (App.update `emulating`): Panel Hub takes over from Tangent Hub while it's on, without the Micro. Closing Mapping turns it off. Pomfort apps only connect at launch, so open them after switching it on.
+- Emulate Panel = a locked mode (Thomas, 5 Dec 2026): inspector replaced by a note, Preset menu, Balls & rings and settings disabled, Delete and Cmd-Z do nothing, nothing gets selected; the control under the mouse lights only while held (MapperModel.held). The App menu and Normal/Shift stay usable. MapperHostingView accepts the first click while emulating, so Resolve can stay in front between presses.
+- Resolve reacts to Tangent input in the background (checked 5 Dec 2026 through the Remote port with another app in front, and from the drawing: a Contrast knob turn switched Resolve to its Primary page).
+- "Doesn't work with Resolve" (5 Dec 2026) was the connection, not the drawing: Resolve takes ~20 s to connect after the Hub starts, and switching Emulate Panel off stopped the Hub at once, so clicks went nowhere. Now switching off gets the same 20 s grace as a panel drop (App.panelChanged), and the panel note and toolbar show whether the app is connected (MapperModel.connectedApps). Found with a file trace; NSLog lines from Panel Hub don't show in `log show` here, and in zsh `log` is a builtin: use /usr/bin/log.
+- While the app isn't connected, the Emulate Panel note shows a yellow warning to start or restart the app (Thomas): apps connect to the Hub when they start.

@@ -291,6 +291,15 @@ mm.menuPresses = []
 _ = mm.handle(.button(22, pressed: false), profile: mp, mode: nil, controls: nil)
 check(mm.menuPresses.isEmpty, "menu command: nothing on release")
 
+// Stream Deck action: a press queues it (id and name) for StreamDeckMCP; release does nothing
+var sdm = Mapper()
+let sda = Assignment(type: .streamDeck, id: "4253f3ab-6e9d-423a-9fa8-2cee9d2d9c29", name: "Website")
+let sdp = Profile(app: "Livegrade", layouts: ["default": Layout(controls: ["button 22": sda])])
+check(sdm.handle(.button(22, pressed: true), profile: sdp, mode: nil, controls: nil).isEmpty && sdm.streamDeckPresses == [sda], "Stream Deck action queued")
+sdm.streamDeckPresses = []
+_ = sdm.handle(.button(22, pressed: false), profile: sdp, mode: nil, controls: nil)
+check(sdm.streamDeckPresses.isEmpty, "Stream Deck action: nothing on release")
+
 // Fine speed per preset
 var fineProfile = ledProfile
 fineProfile.fineSpeed = 0.1

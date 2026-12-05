@@ -41,7 +41,8 @@
 // Stream Deck property inspector, one page for the four actions. Lists come from Panel Hub through the plugin.
 const KINDS = {
   'fr.oz-color.panelhub.key': [['action', 'Action'], ['reset', 'Reset a parameter'], ['mode', 'Switch app mode'],
-                                ['menu', 'Menu, next item'], ['resolve', 'Resolve action']],
+                                ['menu', 'Menu, next item'], ['menuItem', 'Menu command'],
+                                ['resolve', 'Resolve action']],
   'fr.oz-color.panelhub.dial': [['parameter', 'Parameter'], ['resolveKnob', 'Resolve knob']],
   'fr.oz-color.panelhub.nudge': [['parameter', 'Parameter']],
 };
@@ -130,6 +131,7 @@ function answer(p) {
     const resolve = settings.kind === 'resolve' || settings.kind === 'resolveKnob';
     $('itemNote').textContent = !items.length
       ? (resolve ? 'Resolve actions only work with DaVinci Resolve.'
+         : settings.kind === 'menuItem' ? `Open ${settings.app} to list its menus. Panel Hub needs Accessibility.`
                  : `No list yet: launch ${settings.app} once with Panel Hub running.`)
       : settings.app === 'App in front' ? 'Uses the app the Micro panel is driving. The list shows that app now.' : '';
   }
