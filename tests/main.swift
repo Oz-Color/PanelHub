@@ -418,5 +418,28 @@ check(ElementMap.source(.ballY(5)).map { $0.panel == .tk && $0.unit == 2 && $0.n
 check(ElementMap.push(ofKnob: 15) == .button(1003) && ElementMap.push(ofKnob: 4) == .button(4), "knob pushes")
 check(ElementMap.slot(.bt, unit: 2, row: 1, column: 0) == .button(1103), "Bt 2 display slot")
 
+// Banks: a bank button moves its group; bank 2 falls back to bank 1 for what it leaves alone
+var bankProf = Profile(app: "Bankless", layouts: ["default": Layout(controls: [
+    "button 20": Assignment(type: .bank, step: 1, group: "knobs"),
+    "knob 0": Assignment(type: .action, id: "0x00000001"),
+    "knob 1": Assignment(type: .action, id: "0x00000002"),
+])])
+check(bankProf.addBank(layout: "default") == 2, "add bank")
+bankProf.assign(Assignment(type: .action, id: "0x00000009"), to: "knob 0", layout: "default", shift: false, bank: 2)
+let bankLayout = bankProf.layouts["default"]!
+var bankMap = Mapper()
+check(bankMap.assignment(.knob(0), layout: bankLayout)?.id == "0x00000001", "bank 1 at first")
+_ = bankMap.handle(.button(20, pressed: true), profile: bankProf, mode: nil, controls: nil)
+_ = bankMap.handle(.button(20, pressed: false), profile: bankProf, mode: nil, controls: nil)
+check(bankMap.lastBank == 2 && bankMap.assignment(.knob(0), layout: bankLayout)?.id == "0x00000009", "knob in bank 2")
+check(bankMap.assignment(.knob(1), layout: bankLayout)?.id == "0x00000002", "bank 2 falls back to bank 1")
+check(bankMap.bank(of: .button(30), layout: bankLayout) == 1, "buttons stay on bank 1")
+_ = bankMap.handle(.button(20, pressed: true), profile: bankProf, mode: nil, controls: nil)
+check(bankMap.lastBank == 1, "next bank wraps round")
+bankProf.removeBank(2, layout: "default")
+check(bankProf.layouts["default"]!.bankCount == 1, "remove bank")
+var eBank = Mapper(); eBank.element = true
+check(eBank.bankGroup(.button(1004)) == "knobs" && eBank.bankPanel(.button(1004)) == "kb2" && eBank.bankGroup(.button(104)) == "buttons", "Element bank groups")
+
 if failures > 0 { print("\(failures) test(s) failed"); exit(1) }
 print("tests ok")

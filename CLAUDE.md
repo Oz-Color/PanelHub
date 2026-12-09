@@ -85,6 +85,8 @@ Our own findings:
 
 - Several panels of one kind (9 Dec 2026, Thomas): ElementPanels numbers units 1, 2... per kind by USB serial (ElementUnit). Unit 1 is the one Hub announces and passes through to Resolve; further units only do what their preset remaps. Numbering: buttons + 1000 per unit, knobs + 12, balls/rings + 4 (ElementMap.unitButtons/unitKnobs/unitBalls; knob push = ElementMap.push(ofKnob:)). Mapping's Element drawing follows the photos (flat light grey keys, Micro-style flat knobs in black wells, red balls in grey dishes, displays mirroring the real ones); panels are placed freely by dragging (UserDefaults element.panels, PlacedPanel), added with "Add Panel" (next unit of that kind), removed by right-click.
 
+- Phase 3, banks (9 Dec 2026, not yet tried by Thomas): like Pomfort's Element maps, three bank groups per panel (knobs with their pushes, buttons, balls and rings), each switched by a "Bank" button (next, previous or bank n; one group or all three; on the Element, this panel or all panels). Stored per layout in Layout.banks ("2" -> controls + Shift layer); a control a bank leaves alone does what it does in bank 1. Mapper.banks holds the state per "<panel> <group>" ("micro knobs", "kb2 knobs"). Mapping: Bank menu in the toolbar (pick, Add Bank, Remove Bank), follows the panel when a Bank button is pressed. Element displays relabel with the bank; the on-screen label shows "Knobs: bank 2".
+
 ## Design decisions (agreed with Thomas, 2026-12-01)
 
 - Own mapping (not Tangent Mapper's), edited in a GUI. Profile per app, picked by the frontmost app; any app can have one (keyboard-only for apps that don't speak Tangent).

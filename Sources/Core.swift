@@ -340,7 +340,7 @@ extension UInt32 {
 
 /// What one control does. Stored in JSON as {"type": "parameter", "id": "0x00033002", ...}.
 struct Assignment: Codable, Equatable {
-    enum Kind: String, Codable { case parameter, reset, resetBall, resetRing, action, menu, mode, shift, fine, element, keys, menuItem, speed, streamDeck }
+    enum Kind: String, Codable { case parameter, reset, resetBall, resetRing, action, menu, mode, shift, fine, element, keys, menuItem, speed, streamDeck, bank }
     var type: Kind
     var id: String?             // hex Tangent ID for parameter/reset/action/menu/mode; streamDeck: the MCP Deck action's ID
     var ball: Int?              // resetBall / resetRing: resets what ball n (X, Y) or ring n is assigned to; speed: wheel n, nil = all
@@ -357,6 +357,10 @@ struct Assignment: Codable, Equatable {
     var menuPath: [String]?     // menuItem: the app's menu bar item, by titles ["File", "Export", "ProRes"]
     var speed: Double?          // speed: how much faster (2) or slower (0.5) the wheel's ball and ring move while on
     var title: String?          // custom name shown in Mapping and the on-screen label instead of the action's (display only)
+    var step: Int?              // bank: +1 next bank, -1 previous (wraps round); nil = go to `bank`
+    var bank: Int?              // bank: the bank to go to (1, 2...) when there's no step
+    var group: String?          // bank: which controls change bank: "knobs", "buttons" or "balls"; nil = all three
+                                // (bank's `panel`: nil = the panel the button is on, "all" = every panel)
 
     var tangentID: UInt32? { id.flatMap { UInt32(hex: $0) } }
 }
@@ -373,6 +377,24 @@ struct KeyPress: Equatable { var shortcut: Shortcut; var down: Bool }
 struct Layout: Codable, Equatable {
     var controls: [String: Assignment] = [:]
     var shift: [String: Assignment]? = nil   // used while a "shift" button is held
+    /// Banks 2, 3... ("2" -> what controls do there). Bank 1 is `controls` and `shift` above. A control a bank
+    /// doesn't set does what it does in bank 1, so a bank only needs what changes.
+    var banks: [String: Bank]? = nil
+
+    struct Bank: Codable, Equatable {
+        var controls: [String: Assignment] = [:]
+        var shift: [String: Assignment]? = nil
+    }
+
+    /// How many banks: 1 plus the highest one made in Mapping (an empty bank still counts).
+    var bankCount: Int { max(1, banks?.keys.compactMap { Int($0) }.max() ?? 1) }
+
+    /// What a control does in a bank, Shift on or off, falling back to bank 1 and to the normal layer.
+    func lookup(_ key: String, bank: Int = 1, shifted: Bool) -> Assignment? {
+        let b = bank > 1 ? banks?[String(bank)] : nil
+        if shifted, let a = b?.shift?[key] ?? shift?[key] { return a }
+        return b?.controls[key] ?? controls[key]
+    }
 }
 
 struct Profile: Codable, Equatable {
@@ -403,16 +425,32 @@ struct Profile: Codable, Equatable {
     /// Keyboard-only presets: no Tangent parameter list.
     var keyboardOnly: Bool { bundleID != nil || app == Self.anyApp }
 
-    /// What a control does in one layout and layer, without falling back (for editing).
-    func assignment(_ key: String, layout: String, shift: Bool) -> Assignment? {
-        shift ? layouts[layout]?.shift?[key] : layouts[layout]?.controls[key]
+    /// What a control does in one layout, bank and layer, without falling back (for editing).
+    func assignment(_ key: String, layout: String, shift: Bool, bank: Int = 1) -> Assignment? {
+        if bank > 1 {
+            let b = layouts[layout]?.banks?[String(bank)]
+            return shift ? b?.shift?[key] : b?.controls[key]
+        }
+        return shift ? layouts[layout]?.shift?[key] : layouts[layout]?.controls[key]
     }
 
     /// Set or clear (nil) what a control does. A new mode layout starts as a copy of the default one,
     /// because the bridge uses a mode's layout instead of the default, not on top of it.
-    mutating func assign(_ a: Assignment?, to key: String, layout: String, shift: Bool) {
+    mutating func assign(_ a: Assignment?, to key: String, layout: String, shift: Bool, bank: Int = 1) {
         var l = layouts[layout] ?? layouts[Self.defaultLayout] ?? Layout()
-        if shift {
+        if bank > 1 {
+            var banks = l.banks ?? [:]
+            var b = banks[String(bank)] ?? Layout.Bank()
+            if shift {
+                var sh = b.shift ?? [:]
+                sh[key] = a
+                b.shift = sh.isEmpty ? nil : sh
+            } else {
+                b.controls[key] = a
+            }
+            banks[String(bank)] = b
+            l.banks = banks
+        } else if shift {
             var sh = l.shift ?? [:]
             sh[key] = a
             l.shift = sh.isEmpty ? nil : sh
@@ -424,17 +462,36 @@ struct Profile: Codable, Equatable {
 
     /// Put a colour wheel (an app binding: X, Y, level) on a ball, keeping each control's sensitivity
     /// and invert. withRing also puts the level on that ball's ring.
-    mutating func assignWheel(_ b: AppControls.Binding, ball: Int, withRing: Bool, layout: String, shift: Bool,
+    mutating func assignWheel(_ b: AppControls.Binding, ball: Int, withRing: Bool, layout: String, shift: Bool, bank: Int = 1,
                               names: [UInt32: AppControls.Parameter]) {
         var targets: [(Control, Int)] = [(.ballX(ball), 0), (.ballY(ball), 1)]
         if withRing { targets.append((.ring(ball), 2)) }
         for (c, n) in targets where n < b.members.count {
-            var a = assignment(c.key, layout: layout, shift: shift) ?? Assignment(type: .parameter)
+            var a = assignment(c.key, layout: layout, shift: shift, bank: bank) ?? Assignment(type: .parameter)
             a.type = .parameter
             a.id = String(format: "0x%08X", b.members[n])
             a.name = names[b.members[n]]?.name
-            assign(a, to: c.key, layout: layout, shift: shift)
+            assign(a, to: c.key, layout: layout, shift: shift, bank: bank)
         }
+    }
+
+    /// Add a bank (empty: it does what bank 1 does until controls are set in it) to a layout. Returns its number.
+    @discardableResult
+    mutating func addBank(layout: String) -> Int {
+        var l = layouts[layout] ?? layouts[Self.defaultLayout] ?? Layout()
+        let n = l.bankCount + 1
+        l.banks = (l.banks ?? [:]).merging([String(n): Layout.Bank()]) { a, _ in a }
+        layouts[layout] = l
+        return n
+    }
+
+    /// Remove bank n (2 or more) from a layout; the banks after it move down one.
+    mutating func removeBank(_ n: Int, layout: String) {
+        guard n > 1, var l = layouts[layout], let banks = l.banks else { return }
+        var next: [String: Layout.Bank] = [:]
+        for (k, b) in banks { if let i = Int(k), i != n { next[String(i > n ? i - 1 : i)] = b } }
+        l.banks = next.isEmpty ? nil : next
+        layouts[layout] = l
     }
 
     func layout(mode: UInt32?) -> Layout? {
@@ -456,6 +513,58 @@ struct Mapper {
     var keyPresses: [KeyPress] = []
     var menuPresses: [[String]] = []   // menu bar items for the app to press (App does it, through Accessibility)
     var streamDeckPresses: [Assignment] = []   // MCP Deck actions to fire (App does it, through StreamDeckMCP)
+    /// Bank each panel's knobs, buttons and balls are on ("micro knobs", "kb1 knobs", "tk2 balls"), 1 if not set;
+    /// allBanks: per group, set by a bank button for every panel.
+    var banks: [String: Int] = [:], allBanks: [String: Int] = [:]
+    static let bankGroups = ["knobs", "buttons", "balls"]
+    /// The bank the last bank button went to (App shows it and turns Mapping to it).
+    var lastBank: Int?
+
+    /// The bank group of a control: knobs (with their pushes), buttons, or balls and rings.
+    func bankGroup(_ c: Control) -> String {
+        switch c {
+        case .knob: return "knobs"
+        case .ballX, .ballY, .ring: return "balls"
+        case .button(let i):
+            if element { return ElementMap.source(c).map { $0.panel == .kb && $0.number < 12 } == true ? "knobs" : "buttons" }
+            return i < 12 ? "knobs" : "buttons"
+        }
+    }
+    /// The panel a control is on, for banks: "micro", or an Element unit ("kb1", "tk2").
+    func bankPanel(_ c: Control) -> String {
+        guard element, let s = ElementMap.source(c) else { return "micro" }
+        return "\(s.panel.key)\(s.unit)"
+    }
+    /// The bank a control is on now (never past the layout's last bank).
+    func bank(of c: Control, layout: Layout) -> Int {
+        let g = bankGroup(c)
+        return min(layout.bankCount, banks["\(bankPanel(c)) \(g)"] ?? allBanks[g] ?? 1)
+    }
+    /// What a control does now: its bank, the Shift layer while Shift is on, falling back to bank 1.
+    func assignment(_ c: Control, layout: Layout) -> Assignment? {
+        layout.lookup(c.key, bank: bank(of: c, layout: layout), shifted: shiftHeld > 0)
+    }
+
+    /// A bank button pressed (button `i`): move its panel's (or every panel's) groups to the next, previous or
+    /// a given bank. Returns the bank it went to, for the on-screen label and Mapping.
+    @discardableResult
+    mutating func switchBank(_ a: Assignment, from i: Int, layout: Layout) -> Int {
+        let count = layout.bankCount, here = Control.button(i)
+        let groups = a.group.map { [$0] } ?? Self.bankGroups
+        let all = a.panel == "all", panel = bankPanel(here)
+        var to = 1
+        for g in groups {
+            let now = min(count, (all ? allBanks[g] : banks["\(panel) \(g)"] ?? allBanks[g]) ?? 1)
+            if let s = a.step { to = ((now - 1 + s) % count + count) % count + 1 } else { to = min(count, max(1, a.bank ?? 1)) }
+            if all {
+                allBanks[g] = to
+                for k in banks.keys where k.hasSuffix(" " + g) { banks[k] = nil }
+            } else {
+                banks["\(panel) \(g)"] = to
+            }
+        }
+        return to
+    }
     /// What each held button did when pressed: its release goes to the same control even if Shift changed in between.
     private var held: [Int: Assignment] = [:]
     private var pressed: Set<Int> = []
@@ -470,7 +579,7 @@ struct Mapper {
         let layout = profile.layout(mode: mode)
         var mask: UInt64 = 0
         for (button, bit) in PanelReport.ledBit {
-            let a = layout?.controls[Control.button(button).key]
+            let a = layout.flatMap { $0.lookup(Control.button(button).key, bank: bank(of: .button(button), layout: $0), shifted: false) }
             let on = pressed.contains(button)
                 || (a?.type == .shift && shiftHeld > 0) || (a?.type == .fine && fineHeld > 0)
                 || (a?.type == .mode && mode != nil && a?.tangentID == mode)
@@ -548,25 +657,26 @@ struct Mapper {
         let c: Control
         switch event {
         case .button(let i, let pressed):
-            if !pressed { return held[i] != nil || layout.controls[Control.button(i).key].map { $0.type == .shift || $0.type == .fine } == true }
+            if !pressed {
+                let normal = layout.lookup(Control.button(i).key, bank: bank(of: .button(i), layout: layout), shifted: false)
+                return held[i] != nil || normal.map { $0.type == .shift || $0.type == .fine } == true
+            }
             c = .button(i)
         case .move(let m, _): c = m
         }
-        return (shiftHeld > 0 ? layout.shift?[c.key] : nil) != nil || layout.controls[c.key] != nil
+        return assignment(c, layout: layout) != nil
     }
 
     mutating func handle(_ event: PanelEvent, profile: Profile, mode: UInt32?, controls: AppControls?, now: Date = Date()) -> [Data] {
         guard let layout = profile.layout(mode: mode) else { return [] }
-        let shifted = shiftHeld > 0
-        func assignment(_ c: Control) -> Assignment? {
-            if shifted, let a = layout.shift?[c.key] { return a }
-            return layout.controls[c.key]
-        }
+        let current = self
+        func assignment(_ c: Control) -> Assignment? { current.assignment(c, layout: layout) }
         switch event {
         case .button(let i, let pressed):
             if pressed { self.pressed.insert(i) } else { self.pressed.remove(i) }
             // shift/fine look at the normal layer so releasing works even while shifted
-            if let a = layout.controls[Control.button(i).key], a.type == .shift || a.type == .fine {
+            if let a = layout.lookup(Control.button(i).key, bank: bank(of: .button(i), layout: layout), shifted: false),
+               a.type == .shift || a.type == .fine {
                 func change(_ n: inout Int) {
                     if a.toggle == true { if pressed { n = n > 0 ? 0 : 1 } }
                     else { n = max(0, n + (pressed ? 1 : -1)) }
@@ -576,6 +686,10 @@ struct Mapper {
             }
             if pressed { held[i] = assignment(.button(i)) }
             guard let a = pressed ? held[i] : held.removeValue(forKey: i) else { return [] }
+            if a.type == .bank {
+                if pressed { lastBank = switchBank(a, from: i, layout: layout) }
+                return []
+            }
             return run(a, event: event, profile: profile, controls: controls, lookup: assignment)
         case .move(let c, _):
             switch c {

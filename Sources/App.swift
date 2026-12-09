@@ -247,7 +247,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             elementMapper = Self.newElementMapper()
             lastElementTarget = key
         }
-        let wasShifted = elementMapper.shiftHeld > 0
+        let wasShifted = elementMapper.shiftHeld > 0, wasBanks = (elementMapper.banks, elementMapper.allBanks)
         if let profile = store.current(key), elementMapper.handles(pe, profile: profile, mode: link.mode) {
             elementMapper.resolvePage = mapper.resolvePage
             for msg in elementMapper.handle(pe, profile: profile, mode: link.mode, controls: link.controls) { link.send(msg) }
@@ -263,7 +263,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 link.send(Hub.frame(Hub.encoderChange, [.u32(e.panel.hubID), .u32(UInt32(n)), .f32(Float(delta))]))
             }
         }
-        if (elementMapper.shiftHeld > 0) != wasShifted { refreshElementDisplays() }  // Shift relabels the displays
+        // Shift and banks relabel the displays
+        if (elementMapper.shiftHeld > 0) != wasShifted || wasBanks != (elementMapper.banks, elementMapper.allBanks) { refreshElementDisplays() }
         touchMapper(pe, link.name, element: true)
     }
 
@@ -311,12 +312,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             lines = ["", ElementReport.centred("Panel Hub"), "", ElementReport.centred(status)].map(ElementReport.bytes)
         }
         guard d == 0, let link, let layout = profile?.layout(mode: link.mode) else { return lines }
-        let shifted = elementMapper.shiftHeld > 0 && lastElementTarget == profile?.storeKey
+        // Shift and banks only count while this app's preset is the one the Element drives
+        let state = lastElementTarget == profile?.storeKey ? elementMapper : Self.newElementMapper()
         for row in 0..<4 {
             var labels: [Int: String] = [:]
             for column in 0..<3 {
                 guard let c = ElementMap.slot(p, unit: u.unit, row: row, column: column),
-                      let a = (shifted ? layout.shift?[c.key] : nil) ?? layout.controls[c.key],
+                      let a = state.assignment(c, layout: layout),
                       let label = MapperModel.label(a, controls: link.controls) else { continue }
                 labels[column] = ElementMap.short(label)
             }
@@ -374,8 +376,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard m.touchSelects, clear, !fromElement || m.canElement else { return }
             m.element = fromElement
         }
-        let shift = (fromElement ? elementMapper : mapper).shiftHeld > 0
-        m.touched(e, bridgeShift: driven == m.app ? shift : nil)
+        let state = fromElement ? elementMapper : mapper
+        m.touched(e, bridgeShift: driven == m.app ? state.shiftHeld > 0 : nil)
+        // A Bank button: Mapping shows the bank it went to
+        guard driven == m.app, let layout = m.profile?.layout(mode: fromElement ? activeLink?.mode : target()?.link?.mode) else { return }
+        let c: Control
+        switch e {
+        case .button(let i, let pressed): guard pressed else { return }; c = .button(i)
+        case .move(let x, let amount): guard abs(amount) > 1 else { return }; c = x
+        }
+        guard state.assignment(c, layout: layout)?.type == .bank, let bank = state.lastBank else { return }
+        if m.bank != bank, bank <= layout.bankCount { m.bank = bank }
     }
 
     /// Name of the touched control in the on-screen pill (presses and moves).
@@ -390,9 +401,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .ballX, .ballY, .ring: if t.profile.labelBallsRings == false { return }
         default: break
         }
-        let layout = t.profile.layout(mode: t.link?.mode)
-        guard let a = (mapper.shiftHeld > 0 ? layout?.shift?[c.key] : nil) ?? layout?.controls[c.key],
+        guard let layout = t.profile.layout(mode: t.link?.mode), let a = mapper.assignment(c, layout: layout),
               var title = MapperModel.label(a, controls: t.link?.controls) else { return }
+        if a.type == .bank, let n = mapper.lastBank { title = MapperModel.bankName(a) + ": bank \(n)" }
         switch c {
         case .ballX, .ballY:  // X and Y alternate: show the wheel's name so the label stays steady
             if let id = a.tangentID, let w = t.link?.controls?.wheels.first(where: { $0.members.prefix(2).contains(id) }) { title = w.name }

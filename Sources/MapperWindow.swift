@@ -155,6 +155,7 @@ final class MapperModel: ObservableObject {
             guard element != oldValue else { return }
             if element { store.ensureElement(app) }
             layout = Profile.defaultLayout
+            bank = 1
             selected = nil; hovered = nil
             onPanel?()
         }
@@ -179,7 +180,17 @@ final class MapperModel: ObservableObject {
     static func displayKey(_ u: ElementUnit, _ display: Int) -> String { "\(u.panel.key)\(u.unit) \(display)" }
 
     func title(_ s: Spot) -> String { element ? ElementLayout.title(s) : PanelLayout.title(s) }
-    @Published var layout = Profile.defaultLayout
+    @Published var layout = Profile.defaultLayout { didSet { if layout != oldValue { bank = 1 } } }
+    /// Bank shown and edited (1 = the normal one). Follows the panel when it drives this app (App.touchMapper).
+    @Published var bank = 1
+    var bankCount: Int { profile?.layouts[layout]?.bankCount ?? 1 }
+    func addBank() { edit { bank = $0.addBank(layout: layout) } }
+    func removeBank() {
+        let n = bank
+        guard n > 1 else { return }
+        bank = n - 1
+        edit { $0.removeBank(n, layout: layout) }
+    }
     /// Shift layer shown. Follows the bridge's Shift (and its LED) when the bridge drives this app.
     @Published var shift = false { didSet { if shift != oldValue { onShift?(shift) } } }
     var onShift: ((Bool) -> Void)?
@@ -232,10 +243,10 @@ final class MapperModel: ObservableObject {
 
     var profile: Profile? { store.current(key) }
 
-    func assignment(_ c: Control) -> Assignment? { profile?.assignment(c.key, layout: layout, shift: shift) }
+    func assignment(_ c: Control) -> Assignment? { profile?.assignment(c.key, layout: layout, shift: shift, bank: bank) }
 
     func set(_ a: Assignment?, for c: Control) {
-        edit { $0.assign(a, to: c.key, layout: layout, shift: shift) }
+        edit { $0.assign(a, to: c.key, layout: layout, shift: shift, bank: bank) }
     }
 
     func edit(_ change: (inout Profile) -> Void) {
@@ -310,9 +321,9 @@ final class MapperModel: ObservableObject {
         guard from != to, from.sameKind(to) else { return }
         edit { p in
             for (a, b) in zip(from.controls, to.controls) {
-                let x = p.assignment(a.key, layout: layout, shift: shift), y = p.assignment(b.key, layout: layout, shift: shift)
-                p.assign(y, to: a.key, layout: layout, shift: shift)
-                p.assign(x, to: b.key, layout: layout, shift: shift)
+                let x = p.assignment(a.key, layout: layout, shift: shift, bank: bank), y = p.assignment(b.key, layout: layout, shift: shift, bank: bank)
+                p.assign(y, to: a.key, layout: layout, shift: shift, bank: bank)
+                p.assign(x, to: b.key, layout: layout, shift: shift, bank: bank)
             }
         }
         selected = to
@@ -343,7 +354,14 @@ final class MapperModel: ObservableObject {
     static let resolveWheels = ["Lift", "Gamma", "Gain"]
 
     /// An Element control nothing remaps does what it does without Panel Hub (in Resolve).
-    private var notAssigned: String { element ? "Not remapped" : "Not assigned" }
+    private var notAssigned: String { bank > 1 ? "Same as bank 1" : element ? "Not remapped" : "Not assigned" }
+
+    /// A bank button's name: "Next bank", "Knobs: previous bank", "Bank 2"...
+    static func bankName(_ a: Assignment) -> String {
+        let what = a.step.map { $0 < 0 ? "Previous bank" : "Next bank" } ?? "Bank \(a.bank ?? 1)"
+        let group = ["knobs": "Knobs", "buttons": "Buttons", "balls": "Balls"][a.group ?? ""]
+        return group.map { "\($0): " + what.prefix(1).lowercased() + what.dropFirst() } ?? what
+    }
 
     func label(_ a: Assignment?) -> String? { Self.label(a, controls: controls) }
 
@@ -354,6 +372,7 @@ final class MapperModel: ObservableObject {
         switch a.type {
         case .shift: return "Shift"
         case .fine: return "Fine"
+        case .bank: return bankName(a)
         case .speed: return "\(a.ball.map { PanelLayout.wheelName($0) } ?? "All wheels") ×\(String(format: "%g", a.speed ?? Mapper.wheelSpeedDefault))"
         case .keys:
             let k = (a.keys ?? []).filter { $0.code != Shortcut.none }.map(\.label)
@@ -822,7 +841,7 @@ struct MapperView: View {
                             let names = model.controls?.parameters ?? [:]
                             model.edit { p in
                                 for (b, wheel) in combo.wheels.enumerated() {
-                                    p.assignWheel(wheel, ball: b, withRing: true, layout: model.layout, shift: model.shift, names: names)
+                                    p.assignWheel(wheel, ball: b, withRing: true, layout: model.layout, shift: model.shift, bank: model.bank, names: names)
                                 }
                             }
                         }
@@ -839,6 +858,24 @@ struct MapperView: View {
             }
 
             PanelStatus(connected: model.panelConnected, battery: model.battery, onScreen: model.emulate, appConnected: model.appConnected)
+
+            Menu {
+                ForEach(1...model.bankCount, id: \.self) { n in
+                    Button { model.bank = n } label: {
+                        if n == model.bank { Label("Bank \(n)", systemImage: "checkmark") } else { Text("Bank \(n)") }
+                    }
+                }
+                Divider()
+                Button("Add Bank") { model.addBank() }
+                if model.bank > 1 { Button("Remove Bank \(model.bank)") { model.removeBank() } }
+            } label: {
+                Text("Bank \(min(model.bank, model.bankCount))").font(.system(size: 13, weight: .medium))
+            }
+            .menuStyle(.borderlessButton).fixedSize().tint(Color.white.opacity(0.75)).focusable(false)
+            .padding(.horizontal, 10).padding(.vertical, 5)
+            .background(RoundedRectangle(cornerRadius: 7).fill(Theme.card))
+            .overlay(RoundedRectangle(cornerRadius: 7).stroke(Theme.cardBorder))
+            .help("Banks: other sets of functions for the same controls, switched by a Bank button. In bank 2 and up, a control left alone does what it does in bank 1.")
 
             Picker("", selection: $model.shift) {
                 Text("Normal").tag(false)
@@ -1033,7 +1070,7 @@ struct BallEditor: View {
                 ForEach(wheels, id: \.name) { w in
                     Button(w.name) {
                         let names = model.controls?.parameters ?? [:]
-                        model.edit { $0.assignWheel(w, ball: ball, withRing: false, layout: model.layout, shift: model.shift, names: names) }
+                        model.edit { $0.assignWheel(w, ball: ball, withRing: false, layout: model.layout, shift: model.shift, bank: model.bank, names: names) }
                     }
                 }
             } label: {
@@ -1052,7 +1089,7 @@ struct BallEditor: View {
             if let name = model.wheel(ball), let w = wheels.first(where: { $0.name == name }), w.members.count > 2 {
                 Button("Also put its level on the \(PanelLayout.ringName(ball).lowercased())") {
                     let names = model.controls?.parameters ?? [:]
-                    model.edit { $0.assignWheel(w, ball: ball, withRing: true, layout: model.layout, shift: model.shift, names: names) }
+                    model.edit { $0.assignWheel(w, ball: ball, withRing: true, layout: model.layout, shift: model.shift, bank: model.bank, names: names) }
                 }
                 .buttonStyle(.link)
             }
@@ -1086,7 +1123,7 @@ struct AssignmentEditor: View {
     private var kinds: [(Assignment.Kind?, String)] {
         if model.profile?.keyboardOnly == true {
             return movement ? [(nil, "Nothing"), (.keys, "Keyboard keys")]
-                : [(nil, "Nothing"), (.keys, "Keyboard shortcut"), (.menuItem, "Menu command"), (.streamDeck, "Stream Deck action"), (.shift, "Shift"), (.fine, "Fine"), (.speed, "Wheel speed")]
+                : [(nil, "Nothing"), (.keys, "Keyboard shortcut"), (.menuItem, "Menu command"), (.streamDeck, "Stream Deck action"), (.shift, "Shift"), (.fine, "Fine"), (.speed, "Wheel speed"), (.bank, "Bank")]
         }
         // Only what this app offers: kinds with an empty list are left out (Thomas: "hide empty ones").
         let c = model.controls, resolve = model.app == "DaVinci Resolve"
@@ -1103,7 +1140,7 @@ struct AssignmentEditor: View {
             if params { k.append((.reset, "Reset")) }
             if menus { k.append((.menu, "Menu, next item")) }
             if (c?.modes.count ?? 0) > 1 { k.append((.mode, "Switch app mode")) }
-            k += [(.keys, "Keyboard shortcut"), (.menuItem, "Menu command"), (.streamDeck, "Stream Deck action"), (.shift, "Shift"), (.fine, "Fine"), (.speed, "Wheel speed")]
+            k += [(.keys, "Keyboard shortcut"), (.menuItem, "Menu command"), (.streamDeck, "Stream Deck action"), (.shift, "Shift"), (.fine, "Fine"), (.speed, "Wheel speed"), (.bank, "Bank")]
         }
         // What the control already does stays listed, even if the app's list isn't loaded right now.
         if let t = Self.group(model.assignment(control)?.type), !k.contains(where: { $0.0 == t }) {
@@ -1125,7 +1162,7 @@ struct AssignmentEditor: View {
             Picker("Does", selection: Binding<Assignment.Kind?>(
                 get: { Self.group(a?.type) },
                 set: { k in if k != Self.group(a?.type) {
-                    var b = k.map { $0 == .speed ? Assignment(type: .speed, toggle: true) : Assignment(type: $0) }
+                    var b = k.map { $0 == .speed ? Assignment(type: .speed, toggle: true) : $0 == .bank ? Assignment(type: .bank, step: 1) : Assignment(type: $0) }
                     b?.title = a?.title   // the button keeps its display name
                     model.set(b, for: control)
                 } })) {
@@ -1285,6 +1322,35 @@ struct AssignmentEditor: View {
                 }
                 .buttonStyle(.link).font(.caption)
             }
+        case .bank:
+            Picker("Goes to", selection: Binding(get: { a.step.map { $0 < 0 ? -1 : 0 } ?? (a.bank ?? 1) }, set: { v in
+                var b = a
+                if v <= 0 { b.step = v < 0 ? -1 : 1; b.bank = nil } else { b.step = nil; b.bank = v }
+                model.set(b, for: control)
+            })) {
+                Text("Next bank").tag(0)
+                Text("Previous bank").tag(-1)
+                ForEach(1...max(2, model.bankCount), id: \.self) { Text("Bank \($0)").tag($0) }
+            }
+            Picker("Changes", selection: Binding(get: { a.group ?? "" }, set: { v in
+                var b = a; b.group = v.isEmpty ? nil : v; model.set(b, for: control)
+            })) {
+                Text("Knobs, buttons and balls").tag("")
+                Text("Knobs").tag("knobs")
+                Text("Buttons").tag("buttons")
+                Text("Balls and rings").tag("balls")
+            }
+            if model.element {
+                Picker("On", selection: Binding(get: { a.panel == "all" }, set: { v in
+                    var b = a; b.panel = v ? "all" : nil; model.set(b, for: control)
+                })) {
+                    Text("This panel").tag(false)
+                    Text("All panels").tag(true)
+                }
+            }
+            Text(model.bankCount < 2 ? "There's only one bank: add one with the Bank menu in the toolbar."
+                 : "Next and previous go round the \(model.bankCount) banks. A control a bank leaves alone does what it does in bank 1.")
+                .font(.caption).foregroundStyle(Theme.text2)
         case .shift, .fine, .speed:
             if a.type == .speed {
                 Picker("Wheel", selection: Binding(get: { a.ball ?? -1 }, set: { v in
