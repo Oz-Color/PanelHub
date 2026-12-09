@@ -20,7 +20,8 @@ enum Spot: Hashable {
 
     init(_ c: Control) {
         switch c {
-        case .button(let i) where i < 12: self = .knob(i)   // knob pushes select their knob
+        case .button(let i) where i % ElementMap.unitButtons < 12:  // knob pushes select their knob (Element Kb 2: + 1000)
+            self = .knob(i / ElementMap.unitButtons * ElementMap.unitKnobs + i % ElementMap.unitButtons)
         case .button(let i): self = .button(i)
         case .knob(let i): self = .knob(i)
         case .ballX(let i), .ballY(let i): self = .ball(i)
@@ -54,7 +55,7 @@ extension Spot {
     /// The panel controls a spot stands for, in a fixed order so two spots of the same kind line up.
     var controls: [Control] {
         switch self {
-        case .knob(let i): return [.knob(i), .button(i)]
+        case .knob(let i): return [.knob(i), ElementMap.push(ofKnob: i)]
         case .button(let i): return [.button(i)]
         case .ball(let i): return [.ballX(i), .ballY(i)]
         case .ring(let i): return [.ring(i)]
@@ -92,6 +93,15 @@ enum PanelLayout {
     static let ballNames = ["Left ball", "Middle ball", "Right ball"]
     static let ringNames = ["Left ring", "Middle ring", "Right ring"]
     static let wheelNames = ["Left wheel", "Middle wheel", "Right wheel"]
+    /// Ball, ring or wheel n. Element presets: 4 per unit (Tk left, middle, right, then the Mf's); unit 2 on adds its number.
+    static func ballName(_ n: Int) -> String { name(n, "ball") }
+    static func ringName(_ n: Int) -> String { name(n, "ring") }
+    static func wheelName(_ n: Int) -> String { name(n, "wheel") }
+    private static func name(_ n: Int, _ what: String) -> String {
+        let w = n % ElementMap.unitBalls, unit = n / ElementMap.unitBalls + 1
+        let base = w < 3 ? ["Left", "Middle", "Right"][w] + " " + what : "Mf " + what
+        return unit == 1 ? base : base + " (\(w < 3 ? "Tk" : "Mf") \(unit))"
+    }
 
     struct Key { let index: Int; let label: String; let x: CGFloat; let y: CGFloat; var width: CGFloat = 72 }
     static let buttons: [Key] = [
@@ -122,8 +132,8 @@ enum PanelLayout {
         switch s {
         case .knob(let i): return knobLabels[i].capitalized + " knob"
         case .button(let i): return (buttons.first { $0.index == i }?.label.replacingOccurrences(of: "\n", with: " ").capitalized ?? "Button") + " button"
-        case .ball(let i): return ballNames[i]
-        case .ring(let i): return ringNames[i]
+        case .ball(let i): return ballName(i)
+        case .ring(let i): return ringName(i)
         }
     }
 }
@@ -132,7 +142,43 @@ enum PanelLayout {
 
 final class MapperModel: ObservableObject {
     let store: PresetStore
-    @Published var app: String { didSet { layout = Profile.defaultLayout; refreshControls() } }
+    @Published var app: String {
+        didSet {
+            layout = Profile.defaultLayout
+            if element && !canElement { element = false } else if element { store.ensureElement(app) }
+            refreshControls()
+        }
+    }
+    /// Which panel is shown and edited: the Micro or the Element (Element presets are separate, per app).
+    @Published var element = false {
+        didSet {
+            guard element != oldValue else { return }
+            if element { store.ensureElement(app) }
+            layout = Profile.defaultLayout
+            selected = nil; hovered = nil
+            onPanel?()
+        }
+    }
+    var onPanel: (() -> Void)?
+    /// What the Element's displays show right now ("<panel> <display>" -> 5 lines of bytes), for the drawing.
+    @Published var elementDisplays: [String: [[UInt8]]] = [:]
+    /// Keyboard-only apps get no Element preset (the Element drives Tangent apps).
+    var canElement: Bool { !app.isEmpty && app != Profile.anyApp && store.current(app)?.keyboardOnly != true }
+    /// The presets edited: this app's, for the panel shown.
+    var key: String { Profile.key(app, element: element) }
+    /// Wheels a Speed key or a Reset can name: 3 on the Micro; on the Element 4 per unit of the drawing's panels.
+    var wheels: [Int] {
+        guard element else { return [0, 1, 2] }
+        let units = ElementLayout.placed.filter { $0.kind == .tk || $0.kind == .mf }
+        return units.flatMap { p -> [Int] in
+            let base = (p.unit - 1) * ElementMap.unitBalls
+            return p.kind == .tk ? [base, base + 1, base + 2] : [base + 3]
+        }.sorted()
+    }
+
+    static func displayKey(_ u: ElementUnit, _ display: Int) -> String { "\(u.panel.key)\(u.unit) \(display)" }
+
+    func title(_ s: Spot) -> String { element ? ElementLayout.title(s) : PanelLayout.title(s) }
     @Published var layout = Profile.defaultLayout
     /// Shift layer shown. Follows the bridge's Shift (and its LED) when the bridge drives this app.
     @Published var shift = false { didSet { if shift != oldValue { onShift?(shift) } } }
@@ -184,7 +230,7 @@ final class MapperModel: ObservableObject {
     /// Resolve's pages and their knob/button names, shipped in the app.
     @Published private(set) var resolveCatalog: ResolveCatalog?
 
-    var profile: Profile? { store.current(app) }
+    var profile: Profile? { store.current(key) }
 
     func assignment(_ c: Control) -> Assignment? { profile?.assignment(c.key, layout: layout, shift: shift) }
 
@@ -195,7 +241,7 @@ final class MapperModel: ObservableObject {
     func edit(_ change: (inout Profile) -> Void) {
         remember()
         objectWillChange.send()
-        store.update(app, change)
+        store.update(key, change)
     }
 
     // MARK: Undo (Cmd-Z, Cmd-Shift-Z)
@@ -207,7 +253,7 @@ final class MapperModel: ObservableObject {
 
     private func remember() {
         guard let p = profile, let name = p.name else { return }
-        let preset = p.app + "/" + name
+        let preset = p.storeKey + "/" + name
         if Date().timeIntervalSince(lastEdit.at) > 0.7 || lastEdit.preset != preset {
             undoStack.append(p)
             if undoStack.count > 200 { undoStack.removeFirst() }
@@ -222,12 +268,14 @@ final class MapperModel: ObservableObject {
     /// Put back the last saved version, keeping the current one for the other direction.
     private func step(back: Bool) {
         guard let old = back ? undoStack.popLast() : redoStack.popLast(), let name = old.name else { return }
-        if store.current(old.app)?.name != name { store.select(old.app, name) }
-        guard let now = store.current(old.app), now.name == name else { return }  // that preset was deleted or renamed
+        let k = old.storeKey
+        if store.current(k)?.name != name { store.select(k, name) }
+        guard let now = store.current(k), now.name == name else { return }  // that preset was deleted or renamed
         if back { redoStack.append(now) } else { undoStack.append(now) }
         if app != old.app { app = old.app }
+        if element != old.isElement { element = old.isElement }
         objectWillChange.send()
-        store.update(old.app) { $0 = old }
+        store.update(k) { $0 = old }
         lastEdit = (.distantPast, "")
     }
 
@@ -274,11 +322,11 @@ final class MapperModel: ObservableObject {
     func summary(_ s: Spot) -> String {
         switch s {
         case .knob(let i):
-            let turn = label(assignment(.knob(i))), push = label(assignment(.button(i)))
-            if turn == nil && push == nil { return "Not assigned" }
+            let turn = label(assignment(.knob(i))), push = label(assignment(ElementMap.push(ofKnob: i)))
+            if turn == nil && push == nil { return notAssigned }
             return "Turn: \(turn ?? "nothing")" + (push.map { "\nPush: \($0)" } ?? "")
-        case .ball(let i): return wheel(i).map { "Wheel: \($0)" } ?? "Not assigned"
-        default: return s.controls.compactMap { label(assignment($0)) }.first ?? "Not assigned"
+        case .ball(let i): return wheel(i).map { "Wheel: \($0)" } ?? notAssigned
+        default: return s.controls.compactMap { label(assignment($0)) }.first ?? notAssigned
         }
     }
 
@@ -294,6 +342,9 @@ final class MapperModel: ObservableObject {
 
     static let resolveWheels = ["Lift", "Gamma", "Gain"]
 
+    /// An Element control nothing remaps does what it does without Panel Hub (in Resolve).
+    private var notAssigned: String { element ? "Not remapped" : "Not assigned" }
+
     func label(_ a: Assignment?) -> String? { Self.label(a, controls: controls) }
 
     /// Name of what a control does, for labels and the on-screen overlay. Never an ID.
@@ -303,7 +354,7 @@ final class MapperModel: ObservableObject {
         switch a.type {
         case .shift: return "Shift"
         case .fine: return "Fine"
-        case .speed: return "\(a.ball.map { PanelLayout.wheelNames[$0] } ?? "All wheels") ×\(String(format: "%g", a.speed ?? Mapper.wheelSpeedDefault))"
+        case .speed: return "\(a.ball.map { PanelLayout.wheelName($0) } ?? "All wheels") ×\(String(format: "%g", a.speed ?? Mapper.wheelSpeedDefault))"
         case .keys:
             let k = (a.keys ?? []).filter { $0.code != Shortcut.none }.map(\.label)
             return k.isEmpty ? "Keys: not chosen" : k.joined(separator: " / ")
@@ -313,8 +364,8 @@ final class MapperModel: ObservableObject {
             return "\(panel) \(a.number ?? 0)"
         case .menuItem: return a.menuPath?.last ?? "Menu command: not chosen"
         case .streamDeck: return a.name ?? "Stream Deck action: not chosen"
-        case .resetBall: return "Reset \(PanelLayout.ballNames[a.ball ?? 0].lowercased())"
-        case .resetRing: return "Reset \(PanelLayout.ringNames[a.ball ?? 0].lowercased())"
+        case .resetBall: return "Reset \(PanelLayout.ballName(a.ball ?? 0).lowercased())"
+        case .resetRing: return "Reset \(PanelLayout.ringName(a.ball ?? 0).lowercased())"
         default:
             guard a.tangentID != nil else {   // kind chosen, target not yet
                 return ["parameter": "Parameter", "reset": "Reset", "action": "Action", "menu": "Menu", "mode": "Mode"][a.type.rawValue, default: "Action"] + ": not chosen"
@@ -332,7 +383,7 @@ final class MapperModel: ObservableObject {
     /// Running apps with a Dock icon that don't have a preset yet.
     var addableApps: [NSRunningApplication] {
         let taken = Set(store.presets.values.joined().compactMap(\.bundleID))
-        let tangent = Set(store.presets.keys.map { $0.lowercased() })
+        let tangent = Set(store.apps.map { $0.lowercased() })
         return NSWorkspace.shared.runningApplications.filter { r in
             guard r.activationPolicy == .regular, let id = r.bundleIdentifier, id != Bundle.main.bundleIdentifier, !taken.contains(id) else { return false }
             let name = (r.localizedName ?? "").lowercased()
@@ -361,13 +412,13 @@ final class MapperModel: ObservableObject {
         guard let name = Self.askName(copy ? "Duplicate preset" : "New preset",
                                       default: copy ? "\(profile?.name ?? "Preset") copy" : "New preset") else { return }
         objectWillChange.send()
-        store.create(app, named: name, copy: copy)
+        store.create(key, named: name, copy: copy)
     }
 
     func renamePreset() {
         guard let old = profile?.name, let new = Self.askName("Rename preset", default: old) else { return }
         objectWillChange.send()
-        store.rename(app, from: old, to: new)
+        store.rename(key, from: old, to: new)
     }
 
     func deletePreset() {
@@ -379,16 +430,16 @@ final class MapperModel: ObservableObject {
         alert.addButton(withTitle: "Cancel")
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         objectWillChange.send()
-        store.delete(app, name)
+        store.delete(key, name)
     }
 
     func exportPreset() {
         guard let name = profile?.name else { return }
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.json]
-        panel.nameFieldStringValue = "\(app) - \(name).json"
+        panel.nameFieldStringValue = "\(app)\(element ? " Element" : "") - \(name).json"
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        do { try store.export(app, name, to: url) } catch { Self.problem("Could not export the preset", error) }
+        do { try store.export(key, name, to: url) } catch { Self.problem("Could not export the preset", error) }
     }
 
     func importPreset() {
@@ -397,8 +448,9 @@ final class MapperModel: ObservableObject {
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
             objectWillChange.send()
-            let imported = try store.importPreset(from: url)
-            if imported != app { app = imported }
+            let imported = PresetStore.split(try store.importPreset(from: url))
+            if imported.app != app { app = imported.app }
+            if imported.element != element { element = imported.element }
         } catch {
             Self.problem("That file isn't a Panel Hub preset", error)
         }
@@ -657,7 +709,7 @@ struct MapperView: View {
             Divider().overlay(Color.white.opacity(0.06))
             HStack(alignment: .top, spacing: 0) {
                 VStack(alignment: .leading, spacing: 0) {
-                    PanelDrawing(model: model)
+                    if model.element { ElementDrawing(model: model) } else { PanelDrawing(model: model) }
                     Spacer(minLength: MapperWindow.footerGap)  // equal space above and below: the row sits centred
                     HStack(spacing: 24) {
                         Toggle("Emulate Panel", isOn: $model.emulate)
@@ -690,7 +742,7 @@ struct MapperView: View {
         HStack(spacing: 12) {
             AppIcon(app: model.app, bundleID: model.profile?.bundleID)
             Menu {
-                ForEach(store.presets.keys.sorted(), id: \.self) { a in
+                ForEach(store.apps, id: \.self) { a in
                     Button(a) { model.app = a }
                 }
                 Divider()
@@ -711,8 +763,8 @@ struct MapperView: View {
             .help("The app this mapping is for")
 
             Menu {
-                ForEach(store.names(model.app), id: \.self) { name in
-                    Button { model.objectWillChange.send(); store.select(model.app, name) } label: {
+                ForEach(store.names(model.key), id: \.self) { name in
+                    Button { model.objectWillChange.send(); store.select(model.key, name) } label: {
                         if name == model.profile?.name { Label(name, systemImage: "checkmark") } else { Text(name) }
                     }
                 }
@@ -720,7 +772,7 @@ struct MapperView: View {
                 Button("New Preset…") { model.newPreset(copy: false) }
                 Button("Duplicate…") { model.newPreset(copy: true) }
                 Button("Rename…") { model.renamePreset() }
-                Button("Delete…") { model.deletePreset() }.disabled(store.names(model.app).count < 2)
+                Button("Delete…") { model.deletePreset() }.disabled(store.names(model.key).count < 2)
                 Divider()
                 Button("Import…") { model.importPreset() }
                 Button("Export…") { model.exportPreset() }
@@ -732,6 +784,16 @@ struct MapperView: View {
             .padding(.horizontal, 10).padding(.vertical, 5)
             .background(RoundedRectangle(cornerRadius: 7).fill(Theme.card))
             .overlay(RoundedRectangle(cornerRadius: 7).stroke(Theme.cardBorder))
+
+            if model.canElement {
+                Picker("", selection: $model.element) {
+                    Text("Micro").tag(false)
+                    Text("Element").tag(true)
+                }
+                .pickerStyle(.segmented).labelsHidden().frame(width: 150)
+                .focusable(false)
+                .help("Which panel's mapping: each panel has its own presets for \(model.app)")
+            }
 
             if let modes = model.controls?.modes, modes.count > 1 {
                 Menu {
@@ -886,13 +948,13 @@ struct MapperView: View {
             }
             if let s = model.selected {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(PanelLayout.title(s)).font(.system(size: 20, weight: .bold))
+                    Text(model.title(s)).font(.system(size: 20, weight: .bold))
                     Text(model.shift ? "Shift layer" : "Normal layer").font(.caption).foregroundStyle(Theme.text2)
                 }
                 switch s {
                 case .knob(let i):
                     AssignmentEditor(title: "Turn", control: .knob(i), movement: true, model: model)
-                    AssignmentEditor(title: "Push", control: .button(i), movement: false, model: model)
+                    AssignmentEditor(title: "Push", control: ElementMap.push(ofKnob: i), movement: false, model: model)
                 case .button(let i):
                     AssignmentEditor(title: "Press", control: .button(i), movement: false, model: model)
                 case .ball(let i):
@@ -988,7 +1050,7 @@ struct BallEditor: View {
                 Toggle("Invert up / down", isOn: invert(.ballY(ball)))
             }
             if let name = model.wheel(ball), let w = wheels.first(where: { $0.name == name }), w.members.count > 2 {
-                Button("Also put its level on the \(PanelLayout.ringNames[ball].lowercased())") {
+                Button("Also put its level on the \(PanelLayout.ringName(ball).lowercased())") {
                     let names = model.controls?.parameters ?? [:]
                     model.edit { $0.assignWheel(w, ball: ball, withRing: true, layout: model.layout, shift: model.shift, names: names) }
                 }
@@ -1119,9 +1181,9 @@ struct AssignmentEditor: View {
                 set(a, id: id, name: name)
                 // A knob's push resets its parameter, unless the push already does something else.
                 if a.type == .parameter, case .knob(let k) = control {
-                    let push = model.assignment(.button(k))
+                    let push = model.assignment(ElementMap.push(ofKnob: k))
                     if push == nil || push?.type == .reset {
-                        model.set(Assignment(type: .reset, id: String(format: "0x%08X", id), name: name), for: .button(k))
+                        model.set(Assignment(type: .reset, id: String(format: "0x%08X", id), name: name), for: ElementMap.push(ofKnob: k))
                     }
                 }
             }
@@ -1133,11 +1195,11 @@ struct AssignmentEditor: View {
             ItemPicker(items: c?.modes ?? [:], selected: a.tangentID, savedName: a.name, placeholder: "Choose a mode") { set(a, id: $0, name: $1) }
         case .resetBall, .resetRing:
             let ring = a.type == .resetRing
-            let names = ring ? PanelLayout.ringNames : PanelLayout.ballNames
+            let names: (Int) -> String = ring ? PanelLayout.ringName : PanelLayout.ballName
             Picker(ring ? "Ring" : "Ball", selection: Binding(get: { a.ball ?? 0 }, set: { v in
-                var b = a; b.ball = v; b.name = "Reset \(names[v].lowercased())"; model.set(b, for: control)
+                var b = a; b.ball = v; b.name = "Reset \(names(v).lowercased())"; model.set(b, for: control)
             })) {
-                ForEach(0..<3, id: \.self) { Text(names[$0]).tag($0) }
+                ForEach(model.wheels, id: \.self) { Text(names($0)).tag($0) }
             }
         case .element:
             // Resolve: pick an action by name; the bridge switches Resolve's page first when needed.
@@ -1151,10 +1213,10 @@ struct AssignmentEditor: View {
                 // A Resolve knob's push (Kb button n, same page) resets it: give the Micro knob's push that too,
                 // unless the push already does something else.
                 if case .knob(let k) = control, r.panel == "kb" {
-                    let push = model.assignment(.button(k))
+                    let push = model.assignment(ElementMap.push(ofKnob: k))
                     if push == nil || push?.name?.hasPrefix("Reset ") == true {
                         model.set(Assignment(type: .element, panel: "kb", number: r.number, page: r.page,
-                                             name: "Reset " + (name.components(separatedBy: " · ").last ?? name)), for: .button(k))
+                                             name: "Reset " + (name.components(separatedBy: " · ").last ?? name)), for: ElementMap.push(ofKnob: k))
                     }
                 }
             }
@@ -1228,7 +1290,7 @@ struct AssignmentEditor: View {
                 Picker("Wheel", selection: Binding(get: { a.ball ?? -1 }, set: { v in
                     var b = a; b.ball = v < 0 ? nil : v; model.set(b, for: control)
                 })) {
-                    ForEach(0..<3, id: \.self) { Text(PanelLayout.wheelNames[$0]).tag($0) }
+                    ForEach(model.wheels, id: \.self) { Text(PanelLayout.wheelName($0)).tag($0) }
                     Text("All wheels").tag(-1)
                 }
                 let speed = a.speed ?? Mapper.wheelSpeedDefault
@@ -1265,7 +1327,7 @@ struct AssignmentEditor: View {
             Text(a.type == .shift ? "Controls use the Shift layer while it's on."
                  : a.type == .fine ? "Everything moves slower while it's on." : "The wheel's ball and ring change speed while it's on.")
                 .font(.caption).foregroundStyle(Theme.text2)
-            if PanelReport.ledBit[{ if case .button(let i) = control { return i } else { return -1 } }()] != nil {
+            if !model.element, PanelReport.ledBit[{ if case .button(let i) = control { return i } else { return -1 } }()] != nil {
                 Text("Its light shows when it's on.").font(.caption).foregroundStyle(Theme.text2)
             }
         }

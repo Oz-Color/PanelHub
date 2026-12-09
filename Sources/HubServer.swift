@@ -15,6 +15,13 @@ final class AppLink {
 
     init(_ c: NWConnection) { connection = c }
 
+    /// What the app wrote on a panel display, as the panel's bytes (5 lines, empty when never written).
+    /// Resolve writes 32 characters a line, the panel shows 33: like Tangent Hub, put one space in front
+    /// (without it a label starting at the first character, "Saturation" on the Kb, didn't show).
+    func displayLines(_ panel: ElementPanel, display: Int) -> [[UInt8]] {
+        (0..<ElementReport.lines).map { displays["\(panel.hubID) \(display) \($0)"].map { [0x20] + ElementReport.bytes($0) } ?? [] }
+    }
+
     func send(_ data: Data) {
         connection.send(content: data, completion: .contentProcessed { _ in })
     }
@@ -23,6 +30,8 @@ final class AppLink {
 /// TCP server on the Tangent Hub port, loopback only. Everything runs on the main queue.
 final class HubServer {
     var onChange: (() -> Void)?
+    /// An unmanaged app (Resolve) changed a display line: panel ID, display, line.
+    var onDisplay: ((AppLink, UInt32, Int, Int) -> Void)?
     private(set) var links: [AppLink] = []
     private var listener: NWListener?
     private var retry: Timer?
@@ -39,12 +48,20 @@ final class HubServer {
         params.allowLocalEndpointReuse = true
         guard let l = try? NWListener(using: params, on: NWEndpoint.Port(rawValue: Hub.port)!) else { return scheduleRetry() }
         l.newConnectionHandler = { [weak self] c in self?.accept(c) }
-        l.stateUpdateHandler = { [weak self] state in
-            if case .failed(let e) = state {
-                // usually the real Hub still holding the port for a moment after bootout
+        l.stateUpdateHandler = { [weak self, weak l] state in
+            guard let self, let l, self.listener === l else { return }  // an old listener
+            // usually the real Hub still holding the port for a moment after bootout. A listener that
+            // finds the port busy can sit in .waiting for ever without opening it (seen 9 Dec 2026:
+            // Panel Hub "running" with nothing listening): start a fresh one instead.
+            let e: NWError?
+            switch state {
+            case .failed(let err), .waiting(let err): e = err
+            default: e = nil
+            }
+            if let e {
                 NSLog("Panel Hub: Hub port not available: %@", "\(e)")
-                self?.listener?.cancel(); self?.listener = nil
-                self?.scheduleRetry()
+                l.cancel(); self.listener = nil
+                self.scheduleRetry()
             }
         }
         l.start(queue: .main)
@@ -115,15 +132,25 @@ final class HubServer {
             let key = "\(panel) \(display) \(line)"
             guard link.displays[key] != text else { break }
             link.displays[key] = text
-            writeDisplayLog(link, changed: key)
+            onDisplay?(link, panel, Int(display), Int(line))
+            scheduleDisplayLog(link)
         case .other:
             break
         }
     }
 
-    /// What the app shows on each Element display, in ~/Library/Logs/Panel Hub/<app> displays.txt.
-    /// Tells us what Resolve assigns to each knob and button.
-    private func writeDisplayLog(_ link: AppLink, changed: String) {
+    /// What the app shows on each Element display, in ~/Library/Logs/Panel Hub/<app> displays.txt,
+    /// written at most every 2 s (Resolve rewrites its displays constantly while you grade on the Element).
+    private var logTimer: Timer?
+    private func scheduleDisplayLog(_ link: AppLink) {
+        guard logTimer == nil else { return }
+        logTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: false) { [weak self, weak link] _ in
+            self?.logTimer = nil
+            if let link { Self.writeDisplayLog(link) }
+        }
+    }
+
+    private static func writeDisplayLog(_ link: AppLink) {
         let names = Dictionary(uniqueKeysWithValues: Hub.elementTypes.map { ($0.value << 16 | 1, $0.key) })
         let lines = link.displays.keys.sorted { $0.localizedStandardCompare($1) == .orderedAscending }.map { key -> String in
             let parts = key.split(separator: " ").compactMap { UInt32($0) }
@@ -133,13 +160,5 @@ final class HubServer {
         let folder = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0].appendingPathComponent("Logs/Panel Hub")
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try? lines.joined(separator: "\n").write(to: folder.appendingPathComponent("\(link.name) displays.txt"), atomically: true, encoding: .utf8)
-        // History of changes, to see what each button press made the app show.
-        // shortcut: grows without limit; fine while mapping Resolve's panels, remove or cap after that.
-        let parts = changed.split(separator: " ").compactMap { UInt32($0) }
-        let entry = "\(Date()) \(parts.first.flatMap { names[$0] } ?? "?") display \(parts[1]) line \(parts[2]): "
-            + link.displays[changed]!.trimmingCharacters(in: .whitespaces) + "\n"
-        let url = folder.appendingPathComponent("\(link.name) display history.txt")
-        if let h = try? FileHandle(forWritingTo: url) { h.seekToEndOfFile(); h.write(Data(entry.utf8)); try? h.close() }
-        else { try? entry.write(to: url, atomically: true, encoding: .utf8) }
     }
 }

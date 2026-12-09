@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import ServiceManagement
 import SwiftUI
 
@@ -15,9 +16,19 @@ enum Main {
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let panel = Panel()
+    private let element = ElementPanels()
+    /// Without the Micro, Panel Hub takes the Element only while this is on (menu bar menu). Off by default.
+    private var elementSwitch = UserDefaults.standard.bool(forKey: "elementThroughPanelHub") {
+        didSet { UserDefaults.standard.set(elementSwitch, forKey: "elementThroughPanelHub"); update() }
+    }
     private let hub = HubServer()
     private let remote = Remote()
     private var mapper = Mapper()
+    /// The Element's own mapping engine: its own Shift and Fine (Thomas, 8 Dec 2026).
+    private var elementMapper = AppDelegate.newElementMapper()
+    private static func newElementMapper() -> Mapper { var m = Mapper(); m.element = true; return m }
+    private var lastElementTarget: String?
+    private var storeWatch: AnyCancellable?
     private let store = PresetStore()
     private let mapperWindow = MapperWindow()
     private var profiles: [String: Profile] { store.profiles }
@@ -50,7 +61,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         panel.onConnect = { [weak self] c in self?.panelChanged(c) }
         panel.onEvent = { [weak self] e in self?.route(e) }
         panel.onBattery = { [weak self] in self?.refreshIcon() }  // tooltip; the menu reads it when opened
+        element.onPresence = { [weak self] in self?.elementChanged() }
+        element.onEvent = { [weak self] e in self?.routeElement(e) }
+        hub.onDisplay = { [weak self] link, panel, display, line in self?.appWroteDisplay(link, panel, display, line) }
         hub.onChange = { [weak self] in self?.linksChanged() }
+        // An edited Element preset changes the names on the Element's displays.
+        storeWatch = store.objectWillChange.sink { [weak self] _ in DispatchQueue.main.async { self?.refreshElementDisplays() } }
         remote.handle = { [weak self] in self?.remoteCommand($0) ?? ["ok": false] }
         remote.start()
         NSWorkspace.shared.notificationCenter.addObserver(
@@ -69,6 +85,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationWillTerminate(_ n: Notification) {
         panel.release()
+        element.active = false
         hub.stop()
         Handoff.giveBack()
     }
@@ -93,14 +110,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         update()
     }
 
-    /// Take over from Tangent Hub only while the panel is plugged in (or just dropped), or Mapping's drawing
-    /// is used as a panel, and we're not paused.
+    /// The Element unplugged: same grace as the Micro.
+    private var elementDropTimer: Timer?
+    private var elementWasPresent = false
+
+    private func elementChanged() {
+        let present = !element.present.isEmpty
+        elementDropTimer?.invalidate(); elementDropTimer = nil
+        if elementWasPresent && !present && hub.running && !paused {
+            elementDropTimer = Timer.scheduledTimer(withTimeInterval: Self.dropGrace, repeats: false) { [weak self] _ in
+                self?.elementDropTimer = nil
+                self?.update()
+            }
+        }
+        elementWasPresent = present
+        update()
+        refreshElementDisplays()
+    }
+
+    /// Take over from Tangent Hub while the Micro is plugged in (or just dropped), Mapping's drawing is used as a
+    /// panel, or the Element is in and "Element through Panel Hub" is on, and we're not paused. With the Micro in, the Element is ours too.
     private func update() {
-        let wanted = (panel.connected || dropTimer != nil || emulating) && !paused
+        let micro = panel.connected || dropTimer != nil
+        let elementIn = !element.present.isEmpty || elementDropTimer != nil
+        let wanted = (micro || emulating || (elementSwitch && elementIn)) && !paused
         if wanted && !hub.running {
             Handoff.takeOver()
             hub.start()
+            element.active = true
+            refreshElementDisplays()
+        } else if wanted && hub.running && !element.active {
+            element.active = true
+            refreshElementDisplays()
         } else if !wanted && hub.running {
+            element.active = false
             hub.stop()
             Handoff.giveBack()
         } else if !wanted && !hub.running && Handoff.tangentInstalled && !Handoff.realHubLoaded {
@@ -116,12 +159,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let a = activeLink, !hub.links.contains(where: { $0 === a }) { activeLink = nil }
         if activeLink == nil { activeLink = frontmostLink() ?? hub.links.last }
         refreshIcon()
+        refreshElementDisplays()
         refreshLEDs()  // e.g. the app changed mode
     }
 
     /// The real Hub follows the frontmost app; keep the last one when an unconnected app comes forward.
     @objc private func appActivated(_ n: Notification) {
-        if let l = frontmostLink() { activeLink = l; refreshIcon() }
+        if let l = frontmostLink(), l !== activeLink { activeLink = l; refreshIcon(); refreshElementDisplays() }
         refreshLEDs()
         // Mapping follows the app the panel drives; not when Panel Hub itself comes forward (you're editing).
         guard NSWorkspace.shared.frontmostApplication?.bundleIdentifier != Bundle.main.bundleIdentifier else { return }
@@ -167,9 +211,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             mapper = Mapper()
             lastTarget = t?.profile.app
         }
-        guard let t else { panel.leds = 0; touchMapper(e, nil); return }
+        guard let t else { panel.leds = 0; touchMapper(e, nil, element: false); return }
+        mapper.resolvePage = elementMapper.resolvePage
         for msg in mapper.handle(e, profile: t.profile, mode: t.link?.mode, controls: t.link?.controls) { t.link?.send(msg) }
-        touchMapper(e, t.profile.app)
+        elementMapper.resolvePage = mapper.resolvePage
+        touchMapper(e, t.profile.app, element: false)
         // Keys land in the front app: no new presses when the preset is a Tangent app in the background
         // From the drawing: Panel Hub is in front, so keys would land in Mapping itself (Delete clears a control)
         if forced != nil || (t.link != nil && t.link !== frontmostLink()) { mapper.keyPresses.removeAll { $0.down } }
@@ -185,22 +231,128 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         route(e, to: (p, hub.links.first { $0.name == m.app }))
     }
 
+    // MARK: Element
+
+    static let resolve = "DaVinci Resolve"
+
+    /// The Element goes to the app Panel Hub drives (activeLink) through its Element preset. A control the preset
+    /// doesn't remap passes straight through to Resolve, as with Tangent Hub; other apps get only what's remapped
+    /// (Livegrade and Silverstack get Pomfort's Element maps in phase 4).
+    private func routeElement(_ e: ElementEvent) {
+        guard hub.running, !paused, let link = activeLink, let pe = ElementMap.event(e) else { return }
+        let key = Profile.key(link.name, element: true)
+        if key != lastElementTarget {  // another app: let go of its keys, start clean
+            elementMapper.releaseKeys()
+            sendKeys(&elementMapper, app: lastElementTarget.map { PresetStore.split($0).app })
+            elementMapper = Self.newElementMapper()
+            lastElementTarget = key
+        }
+        let wasShifted = elementMapper.shiftHeld > 0
+        if let profile = store.current(key), elementMapper.handles(pe, profile: profile, mode: link.mode) {
+            elementMapper.resolvePage = mapper.resolvePage
+            for msg in elementMapper.handle(pe, profile: profile, mode: link.mode, controls: link.controls) { link.send(msg) }
+            mapper.resolvePage = elementMapper.resolvePage
+            if link !== frontmostLink() { elementMapper.keyPresses.removeAll { $0.down } }
+            sendKeys(&elementMapper, app: link.name)
+        } else if link.name == Self.resolve && e.unit == 1 {  // Resolve knows one panel of each kind
+            switch e.kind {
+            case .button(let n, let pressed):
+                link.send(Hub.frame(pressed ? Hub.buttonDown : Hub.buttonUp, [.u32(e.panel.hubID), .u32(UInt32(n))]))
+                if e.panel == .bt && pressed { mapper.forgetResolvePage(); elementMapper.forgetResolvePage() }  // page unknown now
+            case .encoder(let n, let delta):
+                link.send(Hub.frame(Hub.encoderChange, [.u32(e.panel.hubID), .u32(UInt32(n)), .f32(Float(delta))]))
+            }
+        }
+        if (elementMapper.shiftHeld > 0) != wasShifted { refreshElementDisplays() }  // Shift relabels the displays
+        touchMapper(pe, link.name, element: true)
+    }
+
+    private func appWroteDisplay(_ link: AppLink, _ panelID: UInt32, _ display: Int, _ line: Int) {
+        guard element.active, link === activeLink, let p = ElementPanel(hubID: panelID) else { return }
+        let u = ElementUnit(panel: p, unit: 1)
+        let lines = elementLines(u, display: display)
+        element.show(u, display: display, line: line, lines[line])
+        mirror(u, display, lines)
+    }
+
+    /// The Element drawing in Mapping shows what the displays show.
+    private func mirror(_ u: ElementUnit, _ display: Int, _ lines: [[UInt8]]) {
+        guard mapperWindow.isVisible, let m = mapperWindow.model else { return }
+        let key = MapperModel.displayKey(u, display)
+        if m.elementDisplays[key] != lines { m.elementDisplays[key] = lines }
+    }
+
+    /// Redraw every Element display.
+    private func refreshElementDisplays() {
+        guard element.active else { return }
+        // Plugged-in panels, plus unit 1 of each kind so the drawing in Mapping shows Resolve's text
+        for u in element.present.union(ElementPanel.allCases.map { ElementUnit(panel: $0, unit: 1) }) {
+            for d in 0..<u.panel.displays {
+                let lines = elementLines(u, display: d)
+                element.show(u, display: d, lines)
+                mirror(u, d, lines)
+            }
+        }
+    }
+
+    /// What one Element display shows: Resolve's own text (else Panel Hub's screen on the Tk), with the names of
+    /// remapped Bt buttons, Kb knobs and Mf buttons in their slots, cut to 10 characters. While the Element's
+    /// Shift is on, controls with a Shift function show that one; the others keep their label.
+    private func elementLines(_ u: ElementUnit, display d: Int) -> [[UInt8]] {
+        let p = u.panel
+        let link = activeLink
+        var lines: [[UInt8]] = Array(repeating: [], count: ElementReport.lines)
+        let profile = link.flatMap { store.current(Profile.key($0.name, element: true)) }
+        if let link, link.name == Self.resolve {
+            if u.unit == 1 { lines = link.displayLines(p, display: d) }
+        } else if p == .tk && u.unit == 1 && d == 0 {
+            let remapped = profile?.layouts.values.contains { !$0.controls.isEmpty || !($0.shift ?? [:]).isEmpty } == true
+            let status = link.map { remapped ? $0.name : "\($0.name): no Element map yet" } ?? "Waiting for an app"
+            lines = ["", ElementReport.centred("Panel Hub"), "", ElementReport.centred(status)].map(ElementReport.bytes)
+        }
+        guard d == 0, let link, let layout = profile?.layout(mode: link.mode) else { return lines }
+        let shifted = elementMapper.shiftHeld > 0 && lastElementTarget == profile?.storeKey
+        for row in 0..<4 {
+            var labels: [Int: String] = [:]
+            for column in 0..<3 {
+                guard let c = ElementMap.slot(p, unit: u.unit, row: row, column: column),
+                      let a = (shifted ? layout.shift?[c.key] : nil) ?? layout.controls[c.key],
+                      let label = MapperModel.label(a, controls: link.controls) else { continue }
+                labels[column] = ElementMap.short(label)
+            }
+            if !labels.isEmpty { lines[row + 1] = ElementMap.relabel(lines[row + 1], labels) }
+        }
+        return lines
+    }
+
     /// One Shift state (Thomas, 4 Dec 2026): Mapping's Shift layer, the bridge's Shift and the panel's Shift LED
     /// always agree, while Mapping shows the app the panel drives.
+    /// The Element's mapping follows the app Panel Hub drives (activeLink), the Micro's the target preset.
     private func drivesMapperApp() -> Bool {
-        guard mapperWindow.isVisible, let m = mapperWindow.model, let t = paused ? nil : target() else { return false }
-        return t.profile.app == m.app
+        guard mapperWindow.isVisible, let m = mapperWindow.model, !paused else { return false }
+        if m.element { return hub.running && activeLink?.name == m.app }
+        return target()?.profile.app == m.app
     }
 
     /// Bridge to Mapping.
     private func syncMapperShift() {
-        guard drivesMapperApp(), let m = mapperWindow.model, m.shift != (mapper.shiftHeld > 0) else { return }
-        m.shift = mapper.shiftHeld > 0
+        guard drivesMapperApp(), let m = mapperWindow.model else { return }
+        let on = (m.element ? elementMapper : mapper).shiftHeld > 0
+        if m.shift != on { m.shift = on }
     }
 
     /// Mapping to bridge (toolbar switch, Shift key tap): the bridge's controls and the LED follow.
     private func mapperShifted(_ on: Bool) {
-        guard drivesMapperApp(), (mapper.shiftHeld > 0) != on else { return }
+        guard drivesMapperApp() else { return }
+        if mapperWindow.model?.element == true {
+            guard (elementMapper.shiftHeld > 0) != on, let link = activeLink else { return }
+            let key = Profile.key(link.name, element: true)
+            if key != lastElementTarget { elementMapper = Self.newElementMapper(); lastElementTarget = key }
+            elementMapper.shiftHeld = on ? 1 : 0
+            refreshElementDisplays()
+            return
+        }
+        guard (mapper.shiftHeld > 0) != on else { return }
         if target()?.profile.app != lastTarget {  // same reset route() does for a new preset
             mapper.releaseKeys(); sendKeys(); mapper = Mapper(); lastTarget = target()?.profile.app
         }
@@ -210,9 +362,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// A touch selects the control in Mapping. When the bridge drives the app shown there, Mapping's
     /// Shift layer follows the bridge's own Shift.
-    private func touchMapper(_ e: PanelEvent, _ driven: String?) {
+    /// Touching the other panel (Micro or Element) shows that panel in Mapping.
+    private func touchMapper(_ e: PanelEvent, _ driven: String?, element fromElement: Bool) {
         guard mapperWindow.isVisible, let m = mapperWindow.model else { return }
-        m.touched(e, bridgeShift: driven == m.app ? mapper.shiftHeld > 0 : nil)
+        if m.element != fromElement {
+            let clear: Bool
+            switch e {
+            case .button(_, let pressed): clear = pressed
+            case .move(_, let amount): clear = abs(amount) > 1
+            }
+            guard m.touchSelects, clear, !fromElement || m.canElement else { return }
+            m.element = fromElement
+        }
+        let shift = (fromElement ? elementMapper : mapper).shiftHeld > 0
+        m.touched(e, bridgeShift: driven == m.app ? shift : nil)
     }
 
     /// Name of the touched control in the on-screen pill (presses and moves).
@@ -238,15 +401,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Overlay.shared.show(title)
     }
 
-    private func sendKeys() {
-        mapper.keyPresses.forEach(KeySender.post)
-        mapper.keyPresses = []
-        if !mapper.menuPresses.isEmpty, let app = lastTarget.flatMap({ profiles[$0] }).flatMap(AppMenus.running) {
-            mapper.menuPresses.forEach { AppMenus.press($0, in: app) }
+    private func sendKeys() { sendKeys(&mapper, app: lastTarget) }
+
+    /// Send a mapper's keys and menu commands (to `app`'s menu bar), then clear them.
+    private func sendKeys(_ m: inout Mapper, app: String?) {
+        m.keyPresses.forEach(KeySender.post)
+        m.keyPresses = []
+        if !m.menuPresses.isEmpty, let name = app,
+           let running = AppMenus.running(profiles[name] ?? Profile(app: name, layouts: [:])) {
+            m.menuPresses.forEach { AppMenus.press($0, in: running) }
         }
-        mapper.menuPresses = []
-        mapper.streamDeckPresses.forEach(StreamDeckMCP.execute)
-        mapper.streamDeckPresses = []
+        m.menuPresses = []
+        m.streamDeckPresses.forEach(StreamDeckMCP.execute)
+        m.streamDeckPresses = []
     }
 
     // MARK: Stream Deck plugin (Remote port)
@@ -307,7 +474,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         switch r["cmd"] as? String {
         case "apps":
             let connected = hub.links.map(\.name).filter { !$0.isEmpty }
-            let others = store.presets.keys.filter { !connected.contains($0) && $0 != Profile.anyApp }  // keyboard apps too: menu commands
+            let others = store.apps.filter { !connected.contains($0) && $0 != Profile.anyApp }  // keyboard apps too: menu commands
             return ["ok": true, "apps": [Self.appInFront] + connected + others.sorted(), "connected": connected]
         case "items":
             let kind = r["kind"] as? String ?? ""
@@ -414,7 +581,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let button = statusItem?.button else { return }
         let appOn = activeLink != nil && hub.running
         button.image = Self.icon(color: appOn ? .systemGreen : nil)
-        button.alphaValue = (panel.connected || emulating) && !paused ? 1 : 0.4
+        button.alphaValue = (panel.connected || emulating || element.active) && !paused ? 1 : 0.4
         button.toolTip = statusLines().joined(separator: "\n")
     }
 
@@ -438,6 +605,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func statusLines() -> [String] {
         var lines = [paused ? "Paused: panel asleep" : panel.connected ? "Micro Color Panel connected" : "No Micro Color Panel"]
+        if !element.present.isEmpty { lines.append(element.active ? "Element: through Panel Hub" : "Element: through Tangent Hub") }
         if paused { lines.append("Tangent Hub has the Tangent apps") }
         else if hub.running {
             if let l = activeLink {
@@ -479,6 +647,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.addItem(.separator())
         }
         menu.addItem(withTitle: "Mapping…", action: #selector(openMapper), keyEquivalent: "m")
+        if !element.present.isEmpty || elementSwitch {
+            let e = menu.addItem(withTitle: "Element through Panel Hub", action: #selector(toggleElement), keyEquivalent: "")
+            e.state = elementSwitch ? .on : .off
+            e.toolTip = panel.connected ? "With the Micro plugged in, the Element always goes through Panel Hub."
+                : "On: Panel Hub drives the Element instead of Tangent Hub. Relaunch Livegrade and Silverstack after switching."
+        }
         let names = menu.addItem(withTitle: "Show Label on Screen", action: #selector(toggleOverlay), keyEquivalent: "")
         names.state = Overlay.enabled ? .on : .off
         names.toolTip = "A small label with what each control does and its value. Drag it where you want it."
@@ -501,12 +675,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func quit() { NSApp.terminate(nil) }
     @objc private func installStreamDeckPlugin() { StreamDeckPlugin.install() }
     @objc private func toggleOverlay() { Overlay.enabled.toggle() }
+    @objc private func toggleElement() { elementSwitch.toggle() }
     @objc private func toggleAllLEDs() { panel.allLEDs.toggle() }
     @objc private func resetOverlay() { Overlay.shared.resetPosition(); Overlay.shared.show("Labels show here") }
 
     /// The preset the panel drives right now (keyboard-only apps included), for opening Mapping on it.
     private var currentProfileName: String {
-        target()?.profile.app ?? activeLink.map(\.name).flatMap { profiles[$0] != nil ? $0 : nil } ?? profiles.keys.sorted().first ?? ""
+        target()?.profile.app ?? activeLink.map(\.name).flatMap { profiles[$0] != nil ? $0 : nil } ?? profiles.keys.filter { !PresetStore.split($0).element }.sorted().first ?? ""
     }
     @objc private func openAbout() { About.show() }
     @MainActor @objc private func installUpdate() { Updater.shared.install() }
@@ -537,6 +712,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.panelChanged(self.panel.connected || self.emulating)
         }
         mapperWindow.model?.connectedApps = hub.links.map(\.name)
+        mapperWindow.model?.onPanel = { [weak self] in self?.syncMapperShift() }
+        refreshElementDisplays()  // the drawing's displays
         syncMapperShift()
         refreshIcon()
     }

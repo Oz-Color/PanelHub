@@ -1,11 +1,29 @@
 import AppKit
 import UniformTypeIdentifiers
 
-/// Presets on disk: Application Support/Panel Hub/Presets/<App>/<Preset>.json, one active per app.
-/// Shared by the bridge (active preset of the front app) and the mapping window.
+/// Presets on disk: Application Support/Panel Hub/Presets/<App>/<Preset>.json, one active per app; the Element's
+/// in <App>/Element/<Preset>.json, one active per app too. Shared by the bridge and the mapping window.
+/// Keyed by Profile.storeKey: the app's name for the Micro, "<App> (Element)" for the Element.
 final class PresetStore: ObservableObject {
-    @Published private(set) var presets: [String: [Profile]] = [:]   // per app, sorted by name
-    @Published private(set) var active: [String: String] = [:]      // app -> preset name
+    @Published private(set) var presets: [String: [Profile]] = [:]   // per key, sorted by name
+    @Published private(set) var active: [String: String] = [:]      // key -> preset name
+
+    /// Apps with presets (for either panel), by name.
+    var apps: [String] { Set(presets.values.joined().map(\.app)).sorted() }
+
+    /// App name and panel of a store key.
+    static func split(_ key: String) -> (app: String, element: Bool) {
+        let suffix = Profile.key("", element: true)
+        return key.hasSuffix(suffix) ? (String(key.dropLast(suffix.count)), true) : (key, false)
+    }
+
+    /// An app's Element presets start with one empty preset (everything passes through as it is).
+    func ensureElement(_ app: String) {
+        let key = Profile.key(app, element: true)
+        guard !app.isEmpty, presets[key] == nil else { return }
+        write(Profile(app: app, layouts: [Profile.defaultLayout: Layout()], panel: Profile.element), as: "Default")
+        load()
+    }
 
     static var folder: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -30,11 +48,15 @@ final class PresetStore: ObservableObject {
         var found: [String: [Profile]] = [:]
         let fm = FileManager.default
         for appDir in (try? fm.contentsOfDirectory(at: Self.folder, includingPropertiesForKeys: nil)) ?? [] where appDir.hasDirectoryPath {
-            for url in (try? fm.contentsOfDirectory(at: appDir, includingPropertiesForKeys: nil)) ?? [] where url.pathExtension == "json" {
+            let elementDir = appDir.appendingPathComponent("Element", isDirectory: true)
+            let files = ((try? fm.contentsOfDirectory(at: appDir, includingPropertiesForKeys: nil)) ?? [])
+                + ((try? fm.contentsOfDirectory(at: elementDir, includingPropertiesForKeys: nil)) ?? [])
+            for url in files where url.pathExtension == "json" {
                 do {
                     var p = try JSONDecoder().decode(Profile.self, from: Data(contentsOf: url))
                     p.name = url.deletingPathExtension().lastPathComponent
-                    found[p.app, default: []].append(p)
+                    p.panel = url.deletingLastPathComponent().lastPathComponent == "Element" ? Profile.element : nil
+                    found[p.storeKey, default: []].append(p)
                 } catch {
                     NSLog("Panel Hub: skipped preset %@: %@", url.path, "\(error)")
                 }
@@ -117,8 +139,10 @@ final class PresetStore: ObservableObject {
     /// New preset: a copy of the current one, or empty.
     func create(_ app: String, named name: String, copy: Bool) {
         let name = uniqueName(app, name)
-        var p = copy ? (current(app) ?? Profile(app: app, layouts: [:]))
-            : Profile(app: app, layouts: [Profile.defaultLayout: Layout()], bundleID: current(app)?.bundleID)
+        let (appName, element) = Self.split(app)
+        var p = copy ? (current(app) ?? Profile(app: appName, layouts: [:]))
+            : Profile(app: appName, layouts: [Profile.defaultLayout: Layout()], bundleID: current(app)?.bundleID)
+        p.panel = element ? Profile.element : nil
         p.name = name
         write(p, as: name)
         load()
@@ -129,7 +153,7 @@ final class PresetStore: ObservableObject {
         guard var p = presets[app]?.first(where: { $0.name == old }), !new.isEmpty, new != old else { return }
         let new = uniqueName(app, new)
         p.name = new
-        write(p, as: new)
+        write(p, as: new)  // app here is the store key: p's own file
         try? FileManager.default.removeItem(at: file(app, old))
         load()
         if active[app] == old { select(app, new) }
@@ -147,16 +171,16 @@ final class PresetStore: ObservableObject {
         try encode(p).write(to: url, options: .atomic)
     }
 
-    /// Adds a preset from a file (its app is inside it) and makes it active. Returns its app.
+    /// Adds a preset from a file (its app and panel are inside it) and makes it active. Returns its store key.
     @discardableResult
     func importPreset(from url: URL) throws -> String {
         var p = try JSONDecoder().decode(Profile.self, from: Data(contentsOf: url))
-        let name = uniqueName(p.app, url.deletingPathExtension().lastPathComponent)
+        let name = uniqueName(p.storeKey, url.deletingPathExtension().lastPathComponent)
         p.name = name
         write(p, as: name)
         load()
-        select(p.app, name)
-        return p.app
+        select(p.storeKey, name)
+        return p.storeKey
     }
 
     // MARK: Files
@@ -164,18 +188,22 @@ final class PresetStore: ObservableObject {
     /// A Tangent app with no preset yet starts from a copy of the app whose name starts its own
     /// ("Livegrade Frontier" from "Livegrade": same Pomfort driver, same controls file).
     func adopt(_ app: String) {
-        guard !app.isEmpty, presets[app] == nil,
-              let base = presets.keys.filter({ $0 != app && app.lowercased().hasPrefix($0.lowercased()) }).max(by: { $0.count < $1.count }),
-              var p = current(base) else { return }
-        p.app = app
-        write(p, as: p.name ?? "Default")
-        load()
+        for element in [false, true] {
+            let key = Profile.key(app, element: element)
+            guard !app.isEmpty, presets[key] == nil,
+                  let base = presets.values.joined().filter({ $0.isElement == element && $0.app != app && app.lowercased().hasPrefix($0.app.lowercased()) })
+                    .map(\.storeKey).max(by: { $0.count < $1.count }),
+                  var p = current(base) else { continue }
+            p.app = app
+            write(p, as: p.name ?? "Default")
+            load()
+        }
     }
 
     private func replace(_ p: Profile) {
-        guard var list = presets[p.app], let i = list.firstIndex(where: { $0.name == p.name }) else { return }
+        guard var list = presets[p.storeKey], let i = list.firstIndex(where: { $0.name == p.name }) else { return }
         list[i] = p
-        presets[p.app] = list
+        presets[p.storeKey] = list
     }
 
     private func uniqueName(_ app: String, _ wanted: String) -> String {
@@ -187,8 +215,11 @@ final class PresetStore: ObservableObject {
         return name
     }
 
-    private func file(_ app: String, _ name: String) -> URL {
-        Self.folder.appendingPathComponent(app, isDirectory: true).appendingPathComponent("\(name).json")
+    private func file(_ key: String, _ name: String) -> URL {
+        let (app, element) = Self.split(key)
+        var dir = Self.folder.appendingPathComponent(app, isDirectory: true)
+        if element { dir.appendPathComponent("Element", isDirectory: true) }
+        return dir.appendingPathComponent("\(name).json")
     }
 
     private func encode(_ p: Profile) throws -> Data {
@@ -200,7 +231,7 @@ final class PresetStore: ObservableObject {
     }
 
     private func write(_ p: Profile, as name: String) {
-        let url = file(p.app, name)
+        let url = file(p.storeKey, name)
         do {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try encode(p).write(to: url, options: .atomic)

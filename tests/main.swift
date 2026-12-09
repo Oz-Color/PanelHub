@@ -348,5 +348,75 @@ if let d = try? Data(contentsOf: starterURL), let p = try? JSONDecoder().decode(
 } else { check(false, "starter profile at \(starterURL.path)") }
 }
 
+// Element panels (captured 8 Dec 2026, see CLAUDE.md)
+var eb: UInt32 = 0
+check(ElementReport.decode(hex("010000" + String(repeating: "00", count: 12)), panel: .bt, buttons: &eb)
+      == [ElementEvent(panel: .bt, kind: .button(0, pressed: true))], "Element button press")
+check(ElementReport.decode(hex("000000" + String(repeating: "00", count: 12)), panel: .bt, buttons: &eb)
+      == [ElementEvent(panel: .bt, kind: .button(0, pressed: false))], "Element button release")
+check(ElementReport.decode(hex("000010" + String(repeating: "00", count: 12)), panel: .mf, buttons: &eb)
+      == [ElementEvent(panel: .mf, kind: .button(20, pressed: true))], "Element button 20 (third byte)")
+eb = 0
+check(ElementReport.decode(hex("000000" + "eb" + "ea" + String(repeating: "00", count: 10)), panel: .mf, buttons: &eb)
+      == [ElementEvent(panel: .mf, kind: .encoder(0, delta: -21)), ElementEvent(panel: .mf, kind: .encoder(1, delta: -22))], "Mf ball deltas signed")
+check(ElementReport.decode(hex("000000" + String(repeating: "00", count: 11) + "25"), panel: .kb, buttons: &eb)
+      == [ElementEvent(panel: .kb, kind: .encoder(11, delta: 37))], "Kb knob 11")
+let tkLine = ElementReport.line(display: 0, line: 2, ElementReport.bytes(ElementReport.centred("DaVinci Resolve")))
+check(tkLine.count == 37 && tkLine.prefix(4) == [1, 0, 2, 0], "display line header")
+check(Array(tkLine.dropFirst(4)) == hex("202020202020202020446156696e6369205265736f6c7665202020202020202020"), "display line matches Tangent Hub's")
+check(ElementReport.line(display: 1, line: 4, Array(repeating: 0x41, count: 40)).count == 37, "long lines cut to 33")
+check(ElementPanel(hubID: 0x000F0001) == .bt && ElementPanel(hubID: 0x000C0002) == nil, "panel from Hub ID")
+// Resolve's highlighted page title survives as bytes (captured "Menu A" in high-bit characters)
+var title = Data([0, 0, 0, 0xA1, 0, 0x0D, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0xA0, 0xCD, 0xE5, 0xEE])
+title.insert(contentsOf: [0, 0, 0, UInt8(title.count)], at: 0)
+var tr = HubReader()
+if case .displayWrite(_, _, _, let t)? = tr.feed(title).first { check(ElementReport.bytes(t) == [0xA0, 0xCD, 0xE5, 0xEE], "high-bit text kept") }
+else { check(false, "display write parsed") }
+
+// Element presets (phase 2): Element controls on the Micro's names, its own counts back when mapped to itself
+check(ElementMap.event(ElementEvent(panel: .kb, kind: .button(3, pressed: true))) == .button(3, pressed: true), "Kb push = knob push")
+check(ElementMap.event(ElementEvent(panel: .bt, kind: .button(12, pressed: true))) == .button(112, pressed: true), "Bt A")
+check(ElementMap.event(ElementEvent(panel: .tk, kind: .encoder(5, delta: -3))) == .move(.ring(1), -3), "Tk middle ring")
+check(ElementMap.event(ElementEvent(panel: .mf, kind: .encoder(1, delta: 2))) == .move(.ballY(3), 2), "Mf ball Y")
+check(ElementMap.event(ElementEvent(panel: .mf, kind: .encoder(5, delta: 2))) == nil, "unused Mf encoder")
+for (c, p, n) in [(Control.button(305), ElementPanel.mf, 5), (.button(207), .tk, 7), (.knob(11), .kb, 11),
+                  (.ballX(2), .tk, 6), (.ring(3), .mf, 2), (.button(13), .kb, 13)] {
+    check(ElementMap.source(c).map { $0.panel == p && $0.number == n } == true, "source of \(c)")
+}
+var eProf = Profile(app: "DaVinci Resolve", layouts: ["default": Layout()], panel: Profile.element)
+check(eProf.storeKey == "DaVinci Resolve (Element)", "Element store key")
+eProf.assign(Assignment(type: .element, panel: "kb", number: 4), to: "knob 1", layout: "default", shift: false)
+eProf.assign(Assignment(type: .element, panel: "tk", number: 8), to: "ring 3", layout: "default", shift: false)
+eProf.assign(Assignment(type: .shift, toggle: true), to: "button 112", layout: "default", shift: false)
+eProf.assign(Assignment(type: .element, panel: "mf", number: 2, name: "Transport wheel"), to: "knob 1", layout: "default", shift: true)
+var eMap = Mapper(); eMap.element = true
+func encoderCount(_ d: [Data]) -> Float? {
+    guard let f = d.last, f.count >= 20 else { return nil }
+    return Float(bitPattern: UInt32(f[16]) << 24 | UInt32(f[17]) << 16 | UInt32(f[18]) << 8 | UInt32(f[19]))
+}
+check(encoderCount(eMap.handle(.move(.knob(1), 7), profile: eProf, mode: nil, controls: nil)) == 7, "Kb knob to Kb knob: same counts")
+check(encoderCount(eMap.handle(.move(.ring(3), -16), profile: eProf, mode: nil, controls: nil)) == -16, "Mf ring to Tk ring: same counts")
+check(!eMap.handles(.move(.knob(2), 3), profile: eProf, mode: nil) && eMap.handles(.move(.knob(1), 3), profile: eProf, mode: nil), "only remapped controls")
+check(eMap.handles(.button(112, pressed: true), profile: eProf, mode: nil), "Shift key handled")
+_ = eMap.handle(.button(112, pressed: true), profile: eProf, mode: nil, controls: nil)
+check(eMap.shiftHeld == 1 && eMap.handles(.button(112, pressed: false), profile: eProf, mode: nil), "Element Shift on, release handled")
+let shifted = eMap.handle(.move(.knob(1), 5), profile: eProf, mode: nil, controls: nil)
+check(shifted.count == 1 && shifted[0][9] == 0x0D && shifted[0][15] == 2 && encoderCount(shifted) == 5, "Shift layer on the Element: Mf encoder")
+check(!eMap.handles(.button(105, pressed: true), profile: eProf, mode: nil), "unmapped Bt button passes through")
+// Display slots: a remapped name replaces its column only
+let resolveLine = [UInt8(0x20)] + ElementReport.bytes("Saturation    Hue  Master Offset")
+let relabelled = ElementMap.relabel(resolveLine, [1: "Transport wheel"])
+check(String(decoding: relabelled, as: UTF8.self) == " Saturation Transport ster Offset", "relabel: \(String(decoding: relabelled, as: UTF8.self))")
+check(ElementMap.short("Primary · Saturation") == "Saturation" && ElementMap.slot(.kb, row: 2, column: 1) == .knob(7), "slot names")
+
+// Several panels of one kind: unit 2 numbered past unit 1, and back
+check(ElementMap.event(ElementEvent(panel: .bt, kind: .button(4, pressed: true), unit: 2)) == .button(1104, pressed: true), "Bt 2 key")
+check(ElementMap.event(ElementEvent(panel: .kb, kind: .encoder(3, delta: 1), unit: 2)) == .move(.knob(15), 1), "Kb 2 knob")
+check(ElementMap.event(ElementEvent(panel: .mf, kind: .encoder(2, delta: 1), unit: 2)) == .move(.ring(7), 1), "Mf 2 ring")
+check(ElementMap.source(.knob(15)).map { $0.panel == .kb && $0.unit == 2 && $0.number == 3 } == true, "Kb 2 knob source")
+check(ElementMap.source(.ballY(5)).map { $0.panel == .tk && $0.unit == 2 && $0.number == 4 } == true, "Tk 2 middle ball Y source")
+check(ElementMap.push(ofKnob: 15) == .button(1003) && ElementMap.push(ofKnob: 4) == .button(4), "knob pushes")
+check(ElementMap.slot(.bt, unit: 2, row: 1, column: 0) == .button(1103), "Bt 2 display slot")
+
 if failures > 0 { print("\(failures) test(s) failed"); exit(1) }
 print("tests ok")

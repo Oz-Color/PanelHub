@@ -235,10 +235,12 @@ struct HubReader {
             defer { at += 4 }
             return u32(p, at)
         }
-        func string() -> String? {
+        func string(latin1: Bool = false) -> String? {
             guard let n = int().map(Int.init), at + n <= p.count else { return nil }
             defer { at += n }
-            return String(decoding: p[p.startIndex + at ..< p.startIndex + at + n], as: UTF8.self)
+            let bytes = p[p.startIndex + at ..< p.startIndex + at + n]
+            // Display text is one byte a character, high bit = highlighted: keep every byte as it is.
+            return latin1 ? String(bytes.map { Character(Unicode.Scalar($0)) }) : String(decoding: bytes, as: UTF8.self)
         }
         while let cmd = int() {
             switch cmd {
@@ -254,7 +256,7 @@ struct HubReader {
             case Hub.panelConnectionStatesRequest:
                 out.append(.panelStatesRequest)
             case Hub.displayWrite:
-                guard let panel = int(), let display = int(), let line = int(), int() != nil, let text = string() else { return out }
+                guard let panel = int(), let display = int(), let line = int(), int() != nil, let text = string(latin1: true) else { return out }
                 out.append(.displayWrite(panel: panel, display: display, line: line, text: text))
             default:
                 out.append(.other(cmd))
@@ -386,6 +388,14 @@ struct Profile: Codable, Equatable {
     var fineSpeed: Double? = nil
     /// On-screen label for this app (default on), and for its balls and rings (default on).
     var label: Bool? = nil, labelBallsRings: Bool? = nil
+    /// Which panel the preset is for: nil = the Micro, "element" = the Tangent Element (its own presets per app).
+    var panel: String? = nil
+
+    static let element = "element"
+    var isElement: Bool { panel == Self.element }
+    /// Key of the app's presets for one panel in PresetStore (the app's name for the Micro).
+    static func key(_ app: String, element: Bool) -> String { element ? app + " (Element)" : app }
+    var storeKey: String { Self.key(app, element: isElement) }
 
     static let defaultLayout = "default"
     /// Used when the front app has no preset and no Tangent app is connected.
@@ -491,7 +501,10 @@ struct Mapper {
     /// and Resolve ignores fractions.
     private var elementRemainder: [String: Double] = [:]
     /// Resolve page the Bt is on, as far as we know ([main page, page button]); nil = unknown.
-    private var resolvePage: [Int]?
+    /// The Micro's and the Element's mappers pass it to each other (App).
+    var resolvePage: [Int]?
+    /// A Bt press that didn't come through here (the Element's own Bt): Resolve's page is unknown now.
+    mutating func forgetResolvePage() { resolvePage = nil }
 
     /// Before an action that lives on a Resolve page, switch to that page unless it's already there.
     /// A plain Bt button (no page) may change pages behind our back, so the page becomes unknown.
@@ -511,6 +524,36 @@ struct Mapper {
     static let ballRangeUnit = 0.062 / 360
     /// Rings and knobs: parameter step sizes per panel count (Thomas's tuning: rings 5 x 0.24).
     static let ringBase = 1.2, knobBase = 0.25
+
+    /// Where the events come from: the Micro (default) or the Element (its own Mapper, own Shift and Fine).
+    var element = false
+    /// Element movement in the Micro's units, so one mapping engine serves both. Balls: the same counts.
+    /// Rings: the Element gives 8 counts for one of the Micro's. Knobs: one Element count = 4 Micro knob counts.
+    /// An Element control mapped to an Element control (Resolve) gets exactly its own counts back.
+    static let elementRingCounts = 8.0, elementKnobCounts = 4.0
+
+    /// Movement in Micro units: ball and ring counts, knob counts (the Micro's raw / 360).
+    func units(_ c: Control, _ amount: Int) -> Double {
+        switch c {
+        case .knob: return element ? Double(amount) * Self.elementKnobCounts : Double(amount) / Double(PanelReport.knobStep)
+        case .ring: return element ? Double(amount) / Self.elementRingCounts : Double(amount)
+        default: return Double(amount)
+        }
+    }
+
+    /// Whether this event goes through the preset: the control has an assignment now (Shift layer first),
+    /// or a button is released that was pressed through one. Otherwise the Element passes it through as it is.
+    func handles(_ event: PanelEvent, profile: Profile, mode: UInt32?) -> Bool {
+        guard let layout = profile.layout(mode: mode) else { return false }
+        let c: Control
+        switch event {
+        case .button(let i, let pressed):
+            if !pressed { return held[i] != nil || layout.controls[Control.button(i).key].map { $0.type == .shift || $0.type == .fine } == true }
+            c = .button(i)
+        case .move(let m, _): c = m
+        }
+        return (shiftHeld > 0 ? layout.shift?[c.key] : nil) != nil || layout.controls[c.key] != nil
+    }
 
     mutating func handle(_ event: PanelEvent, profile: Profile, mode: UInt32?, controls: AppControls?, now: Date = Date()) -> [Data] {
         guard let layout = profile.layout(mode: mode) else { return [] }
@@ -537,8 +580,8 @@ struct Mapper {
         case .move(let c, _):
             switch c {
             case .ring(let b): lastRingMove[b] = now
-            case .ballX(let b), .ballY(let b):
-                if let t = lastRingMove[b], now.timeIntervalSince(t) < Self.ringGuard { return [] }
+            case .ballX(let b), .ballY(let b):  // the Element's rings don't nudge its balls
+                if !element, let t = lastRingMove[b], now.timeIntervalSince(t) < Self.ringGuard { return [] }
             default: break
             }
             guard let a = assignment(c) else { return [] }
@@ -597,6 +640,7 @@ struct Mapper {
             default: return []
             }
         case .move(let c, let amount):
+            let u = units(c, amount)
             let sign: Double = a.invert == true ? -1 : 1
             var fine = fineHeld > 0 ? profile.fineSpeed ?? Self.fineFactor : 1
             switch c {  // a Speed button on this wheel, or on all wheels
@@ -606,8 +650,8 @@ struct Mapper {
             if a.type == .keys {
                 let counts: Double, perKey: Double
                 switch c {
-                case .knob: counts = Double(amount) / Double(PanelReport.knobStep); perKey = Self.knobCountsPerKey / (profile.knobSpeed ?? 1)
-                case .ring: counts = Double(amount); perKey = Self.ringCountsPerKey / (profile.ringSpeed ?? 1)
+                case .knob: counts = u; perKey = Self.knobCountsPerKey / (profile.knobSpeed ?? 1)
+                case .ring: counts = u; perKey = Self.ringCountsPerKey / (profile.ringSpeed ?? 1)
                 default: return []  // balls never send keys
                 }
                 let total = (keyRemainder[c.key] ?? 0) + counts / perKey * (a.sensitivity ?? 1) * Self.boost(counts, a.acceleration) * sign * fine
@@ -628,15 +672,13 @@ struct Mapper {
                 switch c {
                 case .ballX: speed = profile.ballXSpeed ?? 1
                 case .ballY: speed = profile.ballYSpeed ?? 1
-                case .ring: speed = 8 * (profile.ringSpeed ?? 1)
-                case .knob: speed = (profile.knobSpeed ?? 1) / Double(PanelReport.knobStep) / 4  // raw: 360 per Micro count
+                case .ring: speed = Self.elementRingCounts * (profile.ringSpeed ?? 1)
+                case .knob: speed = (profile.knobSpeed ?? 1) / Self.elementKnobCounts
                 case .button: return []
                 }
                 let key = "\(p)/\(n)"
-                var counts = Double(amount)
-                if case .knob = c { counts /= Double(PanelReport.knobStep) }  // knobs report raw units
                 let total = (elementRemainder[key] ?? 0)
-                    + Double(amount) * speed * (a.sensitivity ?? 1) * Self.boost(counts, a.acceleration) * sign * fine
+                    + u * speed * (a.sensitivity ?? 1) * Self.boost(u, a.acceleration) * sign * fine
                 let whole = total.rounded(.towardZero)
                 elementRemainder[key] = total - whole
                 return whole == 0 ? [] : pageSwitch(for: a) + [Hub.frame(Hub.encoderChange, [.u32(p), .u32(UInt32(n)), .f32(Float(whole))])]
@@ -651,18 +693,18 @@ struct Mapper {
                 case .ballX, .ballY:
                     let range = controls?.parameters[id].map { $0.max - $0.min } ?? 1
                     let axis = { if case .ballX = c { return profile.ballXSpeed ?? 1 } else { return profile.ballYSpeed ?? 1 } }()
-                    let inc = Double(amount) * range * Self.ballRangeUnit * axis * (a.sensitivity ?? 1)
-                        * Self.boost(Double(amount), a.acceleration) * sign * fine
+                    let inc = u * range * Self.ballRangeUnit * axis * (a.sensitivity ?? 1)
+                        * Self.boost(u, a.acceleration) * sign * fine
                     return [Hub.frame(Hub.parameterChange, [.u32(id), .f32(Float(inc))])]
-                case .ring: base = Self.ringBase * (profile.ringSpeed ?? 1); units = Double(amount)
-                case .knob: base = Self.knobBase * (profile.knobSpeed ?? 1); units = Double(amount) / Double(PanelReport.knobStep)
+                case .ring: base = Self.ringBase * (profile.ringSpeed ?? 1); units = u
+                case .knob: base = Self.knobBase * (profile.knobSpeed ?? 1); units = u
                 case .button: return []
                 }
                 let inc = units * step * base * (a.sensitivity ?? 1) * Self.boost(units, a.acceleration) * sign * fine
                 return inc == 0 ? [] : [Hub.frame(Hub.parameterChange, [.u32(id), .f32(Float(inc))])]
             case .menu:
                 // shortcut: one menu step per knob step, no accumulation of fractions yet
-                let steps = Int32(Double(amount) / Double(PanelReport.knobStep) * sign)
+                let steps = Int32(u * sign)
                 return steps == 0 ? [] : [Hub.frame(Hub.menuChange, [.u32(id), .i32(steps)])]
             default: return []
             }
