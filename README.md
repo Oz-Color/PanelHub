@@ -2,7 +2,7 @@
 
 **[Download Panel Hub (DMG)](https://github.com/Oz-Color/PanelHub/releases/latest/download/PanelHub.dmg)** · [all releases](https://github.com/Oz-Color/PanelHub/releases)
 
-Panel Hub is a menu bar app that lets a Blackmagic DaVinci Resolve Micro Color Panel drive apps made for Tangent panels: Pomfort Livegrade, Livegrade Frontier and Silverstack XT, DaVinci Resolve, and any other app through keyboard shortcuts and menu commands. Each app gets its own mapping, which you edit on a drawing of the panel.
+Panel Hub is a menu bar app that lets a Blackmagic DaVinci Resolve Micro Color Panel drive apps made for Tangent panels: Pomfort Livegrade, Livegrade Frontier and Silverstack XT, DaVinci Resolve, and any other app through keyboard shortcuts and menu commands. Each app gets its own mapping, which you edit on a drawing of the panel. It can also run a Tangent Element set, for custom mapping inside DaVinci Resolve.
 
 Open the DMG and drag Panel Hub to Applications. macOS 13 or later, Apple Silicon and Intel. Signed by Oz Color Shop and notarized by Apple.
 
@@ -28,12 +28,21 @@ Keyboard shortcuts and menu commands need Panel Hub allowed in System Settings >
 - One click puts Lift / Gamma / Gain or CDL Offset / Power / Slope on all three balls and rings.
 - A Shift layer, and Fine with its own speed. Each works while held or toggles on and off. A wheel speed button makes one wheel, or all three, faster or slower.
 - A button can carry its own display name, shown on the drawing and on screen.
+- Banks: a bank button switches knobs, buttons or balls to the next, previous or a given bank, on one panel or all. A bank keeps only what changes; the rest does what bank 1 does. Pick the bank to edit in the Bank menu.
 - Presets per app: new, duplicate, rename, delete, import, export.
 - ⌘Z undoes, ⇧⌘Z redoes. A tap of ⇧ locks the Shift layer. Holding ⌘ shows the panel's own printed labels. Delete clears the selected control.
 
 ### Emulate Panel
 
 Switch on **Emulate Panel** at the bottom of the Mapping window and the drawing becomes the panel, with or without a Micro plugged in: click buttons, drag balls, drag around rings, drag knobs up and down, click a knob to push it. Settings are locked while it's on, and the note on the right says whether the app is connected. Start or restart the app after switching it on.
+
+## Tangent Element
+
+New in 0.5.0, still being tested: feedback welcome.
+
+Panel Hub can read a Tangent Element set (Tk, Mf, Kb, Bt) over USB and be the Hub for it. With the Micro plugged in, the Element always goes through Panel Hub. Without it, turn on **Element through Panel Hub** in the menu bar menu (shown while an Element panel is plugged in); off, Tangent Hub runs the Element as before.
+
+In DaVinci Resolve the Element works as it always did, displays included, and any of its controls can be remapped to anything a Micro control can do, or to another Element control. Remapped names and Shift show on the Element's displays. Element presets are separate from Micro presets; switch the Mapping drawing between Micro and Element in the toolbar, and place the Element panels as they sit on your desk. Several panels of one kind are supported. Banks work on the Element too.
 
 ## On the panel and on screen
 
@@ -53,6 +62,7 @@ Switch on **Emulate Panel** at the bottom of the Mapping window and the drawing 
 - It listens on 127.0.0.1 only: port 64246 (Tangent apps) and 52746 (its Stream Deck plugin).
 - Presets: `~/Library/Application Support/Panel Hub/Presets/<App>/<Preset>.json`.
 - It opens the panel exclusively: while Panel Hub holds it, Resolve's own Micro Panel support doesn't see it.
+- While Panel Hub is the Hub for the Element, it holds the Element panels too, so Tangent Hub can't use them at the same time.
 
 Don't map **AUTO COLOR** and **STOP** to be held together: on the Micro that combination is the factory reset, which also clears Bluetooth pairing.
 
@@ -60,11 +70,25 @@ Don't map **AUTO COLOR** and **STOP** to be held together: on the Micro that com
 
 Panel Hub checks this page's latest release at launch and once a day; **Check for Updates…** checks right away. A newer version shows at the top of the menu bar menu. **Install and Relaunch** downloads it, checks that it is Panel Hub, newer, signed by Oz Color and accepted by macOS, then replaces the app and reopens it.
 
-## Building
+## Working on Panel Hub
 
-No Xcode project: `zsh ./build.sh` runs the tests and builds a universal `build/Panel Hub.app`; `zsh ./build.sh install` also copies it to /Applications and opens it; `zsh ./build.sh dmg` makes the notarized DMG. Design notes, protocol findings and decisions are in [CLAUDE.md](CLAUDE.md).
+Everything needed to build is in this repo. Design notes, protocol findings and every decision so far are in [CLAUDE.md](CLAUDE.md): read it first (Claude Code reads it on its own).
 
-The Micro Color Panel's USB protocol was worked out by experiment, with help from [Bipedal's BMD-MicroColorPanel-Tools](https://github.com/Bipedal/BMD-MicroColorPanel-Tools) (CC0). The Tangent Hub protocol was worked out by watching the traffic between Livegrade and Tangent Hub.
+**You need** a Mac on macOS 13 or later with Apple's Command Line Tools (`xcode-select --install`) or Xcode. No Xcode project, no packages. To try changes: a Micro Color Panel, or **Emulate Panel** without one; a Tangent Element is optional; DaVinci Resolve and/or Pomfort Livegrade to drive.
+
+**Build**
+
+- `zsh ./build.sh` runs the tests (`tests/main.swift`), then builds a universal `build/Panel Hub.app`.
+- `zsh ./build.sh install` also quits Panel Hub, copies the new build to /Applications and opens it. Relaunch Livegrade afterwards: it doesn't reconnect to a restarted Hub.
+- `zsh ./build.sh dmg` makes the DMG; it is notarized only on a Mac with Oz Color's Developer ID and notary login, so official releases come from Oz Color.
+
+**Signing for development.** Without a certificate the build is signed ad hoc, and macOS then forgets Panel Hub's Accessibility permission after every rebuild (keyboard shortcuts and menu commands stop). Make a self-signed certificate once and `build.sh` uses it: Keychain Access > Certificate Assistant > Create a Certificate…, name **Panel Hub Local Signing**, identity type Self Signed Root, certificate type Code Signing. Allow the app in Accessibility once more after the first build with it.
+
+**Test tools** in `tools/` talk to the panels directly (`panel.py` prints panel events, `fake_hub.py` logs what an app sends to the Hub, `element_log.swift` and `hub_spy` were used to learn the Element). The Python ones need hidapi: `python3 -m venv .venv && .venv/bin/pip install hidapi`, then run them with `.venv/bin/python`. Quit Panel Hub first: it holds the panels.
+
+**Sending changes.** Fork the repo and open a pull request, or ask Oz Color to add you as a collaborator. Keep the tests passing (`build.sh` stops if they fail) and add a note to CLAUDE.md when you find something the code can't tell the next person.
+
+The Micro Color Panel's USB protocol was worked out by experiment, with help from [Bipedal's BMD-MicroColorPanel-Tools](https://github.com/Bipedal/BMD-MicroColorPanel-Tools) (CC0). The Tangent Hub protocol and the Element's USB reports were worked out by watching the traffic between the apps, Tangent Hub and the panels.
 
 ## Not affiliated
 
